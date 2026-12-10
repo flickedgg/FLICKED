@@ -12,7 +12,7 @@ public enum MatchStatus
     Pending,     // map chosen and a server claimed; waiting for players to connect
     Live,        // MatchZy said going_live
     Finished,    // a result came back
-    Cancelled,   // somebody declined, nobody connected, or no server was free
+    Cancelled,   // declined, not accepted, no server free, nobody connected, or no result ever came
 }
 
 public class Match

@@ -201,7 +201,7 @@ sequenceDiagram
     API-->>CS: roster, map, and where to report
     CS->>API: series_start
     CS->>API: going_live
-    API->>Pool: MarkHosting (lease 5m → 90m)
+    API->>Pool: MarkHosting (lease 20m → 90m)
     Note over CS: the match is played
     CS->>API: map_result (score + per-player stats)
     CS->>API: series_end
@@ -212,7 +212,9 @@ sequenceDiagram
 nothing configured by hand beyond an RCON password.
 
 **MatchZy never retries and never deduplicates.** So every handler is idempotent,
-and the lease is the safety net: a lost `series_end` cannot strand a server.
+and the lease is the safety net: a lost `series_end` cannot strand a server, and
+the matchmaker cancels the match on the same clock, so it cannot strand ten
+players either (§5).
 
 ---
 
@@ -227,10 +229,29 @@ stateDiagram-v2
     Voting --> Pending: map chosen (15s)
     Pending --> Live: going_live
     Live --> Finished: map_result / series_end
-    Pending --> Cancelled: no server, or nobody connected
+    Pending --> Cancelled: no server ready in 2m,<br/>or nobody went live in 20m
+    Live --> Cancelled: no result in 90m
+    Cancelled --> Finished: a late result still counts
     Finished --> [*]
     Cancelled --> [*]
 ```
+
+Every arrow out of Accepting, Pending and Live is a conditional `UPDATE … WHERE
+Status = <expected>`, the same claim on the row that finishing a match uses, so a
+decline and the timeout cannot both happen to one match, a cancel never lands on
+a match a result has already finished, and `going_live` never revives a cancelled
+one. Who goes back to the queue depends on why it was cancelled:
+
+| Cancelled because | Requeued |
+|---|---|
+| someone declined | every party whose members all accepted, except the decliner's |
+| the 20s accept window ran out | every party whose members all accepted |
+| no server was ready within 2 minutes (`Matchmaker.ServerWindow`) | everyone |
+| nobody went live within the 20 minute reserve lease | nobody: they are probably away |
+| no result within the 90 minute match lease | nobody, and nobody is rated |
+
+A result that arrives after a Live match was cancelled is still saved and rated:
+the cancel was a guess that it had been lost, and a real score proves otherwise.
 
 ```mermaid
 stateDiagram-v2
@@ -421,7 +442,7 @@ revoked session or a removed admin flag takes effect immediately.
 
 | Loop | Every | Does |
 |---|---|---|
-| `MatchmakerJanitor` | 2s | form matches, advance accept/vote phases, start ready matches |
+| `MatchmakerJanitor` | 2s | form matches, advance accept/vote phases, cancel stranded matches, start ready matches |
 | `PoolJanitor` | 30s | reclaim expired leases, check each server over RCON |
 
 Both open a fresh DI scope per pass (a `BackgroundService` is a singleton and

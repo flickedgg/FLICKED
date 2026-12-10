@@ -184,13 +184,18 @@ public class MatchServerController(
 
         switch (body.Event)
         {
+            /* Conditional, like every other move of a match's status: the
+               matchmaker cancels a match nobody went live in when its reserve
+               lease runs out, and that may land at this same moment. Whichever
+               reaches the row first decides; a cancelled match is not revived. */
             case "going_live":
-                if (match.Status == MatchStatus.Pending)
+                if (await db.Matches
+                        .Where(m => m.Id == matchId && m.Status == MatchStatus.Pending)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(m => m.Status, MatchStatus.Live)
+                            .SetProperty(m => m.PlayedAt, DateTimeOffset.UtcNow), ct) == 1)
                 {
-                    match.Status = MatchStatus.Live;
-                    match.PlayedAt = DateTimeOffset.UtcNow;
-                    await db.SaveChangesAsync(ct);
-                    // the five-minute "waiting for players" lease becomes a match-length one
+                    // the "waiting for players" lease becomes a match-length one
                     if (holder is not null) await pool.MarkHostingAsync(holder.Id, ct);
                     log.LogInformation("Match {MatchId} is live on {Server}", matchId, server?.Name ?? "an unknown server");
                 }
