@@ -53,12 +53,15 @@ public class PoolFixture : IAsyncLifetime
        and the test would pass without proving anything. */
     public FlickedDbContext NewContext() => new(Options(ConnectionString));
 
-    /* The pool now talks RCON when checking liveness, so the tests build it with
-       real collaborators; nothing they exercise here makes an RCON call. */
+    /* The pool talks RCON when checking liveness, so the tests build it with real
+       collaborators. A health check test points a server at a fake RCON server on
+       localhost and encrypts its password with these same secrets. */
+    public ServerSecrets ServerSecrets { get; } = new(DataProtectionProvider.Create("flicked-tests"));
+
     public ServerPool NewPool(FlickedDbContext db) => new(
         db,
         new Rcon(NullLogger<Rcon>.Instance),
-        new ServerSecrets(DataProtectionProvider.Create("flicked-tests")),
+        ServerSecrets,
         NullLogger<ServerPool>.Instance);
 
     /// Closing a match and rating everyone in it (see docs/RATING.md).
