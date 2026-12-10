@@ -1,8 +1,12 @@
-﻿using Flicked.Api.Data;
+﻿using Flicked.Api.Controllers;
+using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Flicked.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Flicked.Api.Tests;
@@ -260,6 +264,47 @@ public class PoolFixture : IAsyncLifetime
 
         foreach (var row in rows) row.AcceptedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
+    }
+
+    /* The queue endpoints, called by `player`: what the launcher's buttons do.
+
+       Built through a container rather than with `new`, so a test that only
+       wants to press Decline does not have to change whenever the controller
+       needs another service. */
+    public async Task<QueueController> QueueAsAsync(FlickedDbContext db, Player player)
+    {
+        var token = Guid.NewGuid().ToString();
+        db.Sessions.Add(new Session
+        {
+            PlayerId = player.Id,
+            TokenHash = Secrets.Hash(token),
+            CreatedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+        });
+        await db.SaveChangesAsync();
+
+        var http = new DefaultHttpContext();
+        http.Request.Headers.Authorization = $"Bearer {token}";
+
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(db)
+            .AddSingleton<IHttpContextAccessor>(new SignedIn(http))
+            .AddSingleton<CurrentPlayer>()
+            .AddSingleton<Parties>()
+            .AddSingleton<Matchmaker>()
+            .BuildServiceProvider();
+
+        var controller = ActivatorUtilities.CreateInstance<QueueController>(services);
+        controller.ControllerContext = new ControllerContext { HttpContext = http };
+        return controller;
+    }
+
+    /* HttpContextAccessor keeps its context in an AsyncLocal, which is gone once
+       the async helper that set it returns; this one just holds it. */
+    private sealed class SignedIn(HttpContext http) : IHttpContextAccessor
+    {
+        public HttpContext? HttpContext { get => http; set { } }
     }
 
     /// Pushes a match's clock back, so a window that lasts 20 seconds can be

@@ -58,13 +58,19 @@ public class MatchmakerJanitor(IServiceScopeFactory scopes, ILogger<MatchmakerJa
 
        Starting one takes as long as a map change, and the loop ticks every two
        seconds, so without this the same match would be picked up again and
-       again, each pass claiming another server for it. */
-    private static readonly ConcurrentDictionary<int, byte> Starting = new();
+       again, each pass claiming another server for it.
+
+       Public because the dashboard's Start match button takes the same entry,
+       so an admin and the matchmaker can never be starting one match at once.
+       Matchmaker takes it too before cancelling a stranded match, so a match is
+       never cancelled while it is halfway onto a server.
+       In-process only, which is fine while the backend is one process. */
+    public static readonly ConcurrentDictionary<int, byte> Starting = new();
 
     /* A match with a map and no server ready yet: claim one and tell it to load.
 
-       This is the same sequence the dashboard's Start match button performs, with
-       the matchmaker in place of an admin pressing it.
+       The dashboard's Start match button runs this same sequence (claim, then
+       MatchStarter) on a server the admin picks.
 
        The filter is ServerReadyAt rather than the config token, so a match whose
        start failed is tried again on the next pass. A token alone used to be
@@ -104,15 +110,19 @@ public class MatchmakerJanitor(IServiceScopeFactory scopes, ILogger<MatchmakerJa
             var starter = services.GetRequiredService<MatchStarter>();
 
             var match = await db.Matches.FirstOrDefaultAsync(m => m.Id == matchId, ct);
-            if (match is null || match.Status != MatchStatus.Pending) return;
+            /* ServerReadyAt again, not only in the pass's query: an admin's start
+               can finish between that query and taking the Starting entry, and
+               starting it again would send a second token to a ready server. */
+            if (match is null || match.Status != MatchStatus.Pending || match.ServerReadyAt is not null) return;
 
-            var server = await pool.ClaimAsync(ServerType.Competitive, match.Id, ct);
+            var server = await pool.ClaimAsync(ServerType.Competitive, match.Id, ct: ct);
             if (server is null)
             {
                 /* Nothing free. The match stays Pending and is tried again on the
                    next pass: servers free up constantly, and cancelling ten
                    people's match because one was busy for two seconds would be a
-                   miserable way to run a queue. */
+                   miserable way to run a queue. Not forever, though: past
+                   Matchmaker.ServerWindow it is cancelled and everyone requeued. */
                 log.LogWarning("Match {MatchId} is waiting for a free server", match.Id);
                 return;
             }

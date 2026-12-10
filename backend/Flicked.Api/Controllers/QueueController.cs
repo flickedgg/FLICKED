@@ -24,7 +24,7 @@ namespace Flicked.Api.Controllers;
 [ApiController]
 [Route("api/queue")]
 public class QueueController(FlickedDbContext db, CurrentPlayer current, Parties parties,
-                             ILogger<QueueController> log)
+                             Matchmaker matchmaker, ILogger<QueueController> log)
     : ControllerBase
 {
     public record JoinRequest(string? Mode);
@@ -203,19 +203,23 @@ public class QueueController(FlickedDbContext db, CurrentPlayer current, Parties
 
     /* Declining cancels the match for everyone.
 
-       The nine who were waiting are put back at the front of the queue by the
-       matchmaker's next pass, so they lose a few seconds rather than their place. */
+       Everyone else whose whole party accepted goes back to the front of the
+       queue straight away, so they lose a few seconds rather than their place;
+       the decliner's party does not (see Matchmaker.DeclineAsync).
+
+       Through the matchmaker rather than written here, because the janitor may be
+       moving this same match at the same moment, and the database has to be the
+       one that decides which of them happened. */
     [HttpPost("decline")]
     public async Task<IActionResult> Decline(CancellationToken ct)
     {
         var (me, row, error) = await MyOfferAsync(MatchStatus.Accepting, ct);
         if (error is not null) return error;
 
-        var match = await db.Matches.FirstAsync(m => m.Id == row!.MatchId, ct);
-        match.Status = MatchStatus.Cancelled;
-        await db.SaveChangesAsync(ct);
+        if (!await matchmaker.DeclineAsync(row!.MatchId, me!.Id, ct))
+            return Conflict("That match has already moved on.");
 
-        log.LogInformation("Player {PlayerId} declined match {MatchId}", me!.Id, match.Id);
+        log.LogInformation("Player {PlayerId} declined match {MatchId}", me.Id, row.MatchId);
         return await State(ct);
     }
 
