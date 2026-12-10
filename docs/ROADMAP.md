@@ -72,9 +72,6 @@ Shipped but not yet proven in play, which is not the same thing:
 
 Things that are wrong or missing today, written down so they are not rediscovered:
 
-- **Declining a match does not requeue anyone.** The comment promises it; only the
-  twenty-second timeout path actually does it. With parties it now also costs a
-  party its place in the queue.
 - **A cancelled Wingman match requeues its players into Competitive.** The mode is
   not stored on the match, so there is nothing to requeue them into correctly.
 - **Wingman is disabled in the launcher.** The backend supports it; there is no

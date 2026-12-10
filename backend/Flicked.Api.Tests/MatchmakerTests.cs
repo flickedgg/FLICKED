@@ -1,6 +1,7 @@
 using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Flicked.Api.Services;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -304,6 +305,93 @@ public class MatchmakerTests(PoolFixture fixture)
         Assert.Contains(kept.Id, waiting);
         Assert.DoesNotContain(dropped.Id, waiting);
         Assert.Equal(7, waiting.Count);            // the party of two, and six on their own
+    }
+
+    /* A decline is the timeout's forgiveness, said out loud.
+
+       It used to cancel the match and put nobody back, so the nine who accepted
+       lost their place to the one who said no. Now the same rule as the timeout
+       applies, with one addition: the decliner's own party is not requeued even
+       though its decliner had accepted first, because they have just said they do
+       not want a match, and putting them back offers them the next one in seconds. */
+    [Fact]
+    public async Task Declining_requeues_whole_parties_that_accepted_and_drops_the_decliners()
+    {
+        await fixture.ResetMatchmakingAsync();
+        var willing = await fixture.AddPlayersAsync(2, rating: 1500);
+        var declining = await fixture.AddPlayersAsync(2, rating: 1500);
+        var solos = await fixture.AddPlayersAsync(6, rating: 1500);
+
+        var kept = await fixture.QueuePartyAsync(willing);
+        var dropped = await fixture.QueuePartyAsync(declining);
+        await fixture.QueueAsync(solos);
+
+        await using var db = fixture.NewContext();
+        var match = (await NewMatchmaker(db).FormMatchesAsync())[0];
+
+        // everyone but one solo answers, the decliner included; then the decliner changes their mind
+        await fixture.AcceptAsync(match.Id, [.. willing, .. declining, .. solos.Skip(1)]);
+
+        await using var db2 = fixture.NewContext();
+        var answer = await (await fixture.QueueAsAsync(db2, declining[0])).Decline(CancellationToken.None);
+        Assert.IsType<OkObjectResult>(answer);
+
+        await using var check = fixture.NewContext();
+        Assert.Equal(MatchStatus.Cancelled, (await check.Matches.SingleAsync(m => m.Id == match.Id)).Status);
+
+        var waiting = await check.Queue.Select(q => q.PartyId).ToListAsync();
+        Assert.Contains(kept.Id, waiting);
+        Assert.DoesNotContain(dropped.Id, waiting);
+        Assert.Equal(6, waiting.Count);            // the party of two, and the five solos who accepted
+    }
+
+    /* A decline and the janitor reaching the same match at the same moment.
+
+       Everyone has accepted, so the janitor is moving it to the vote while the
+       decline cancels it. Both used to read the row and write it back whole, so
+       the vote could overwrite a cancel the decliner had already been told about.
+       Now the database lets exactly one of them through, and whichever it is, the
+       match, the queue and what the decliner was told agree. Run a few times
+       because which one wins depends on timing. */
+    [Fact]
+    public async Task A_decline_racing_the_janitor_leaves_one_consistent_outcome()
+    {
+        for (var round = 0; round < 5; round++)
+        {
+            await fixture.ResetMatchmakingAsync();
+            var players = await fixture.AddPlayersAsync(10, rating: 1500);
+            await fixture.QueueAsync(players);
+
+            await using var db = fixture.NewContext();
+            var match = (await NewMatchmaker(db).FormMatchesAsync())[0];
+            await fixture.AcceptAllAsync(match.Id);
+
+            await using var declineDb = fixture.NewContext();
+            await using var janitorDb = fixture.NewContext();
+            var decline = await fixture.QueueAsAsync(declineDb, players[0]);
+
+            var declined = Task.Run(() => decline.Decline(CancellationToken.None));
+            var advanced = Task.Run(() => NewMatchmaker(janitorDb).AdvancePhasesAsync());
+            await Task.WhenAll(declined, advanced);
+
+            await using var check = fixture.NewContext();
+            var status = (await check.Matches.SingleAsync(m => m.Id == match.Id)).Status;
+            var waiting = await check.Queue.CountAsync();
+
+            if (status == MatchStatus.Cancelled)
+            {
+                Assert.IsType<OkObjectResult>(declined.Result);
+                Assert.Equal(9, waiting);          // everyone but the decliner
+            }
+            else
+            {
+                // refused either way: Conflict if it lost the race, NotFound if it arrived after the vote began
+                Assert.Equal(MatchStatus.Voting, status);
+                Assert.True(declined.Result is ConflictObjectResult or NotFoundObjectResult,
+                            $"the decline answered {declined.Result.GetType().Name}");
+                Assert.Equal(0, waiting);
+            }
+        }
     }
 
     [Fact]

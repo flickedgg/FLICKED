@@ -1,6 +1,8 @@
+using System.Linq.Expressions;
 using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 
 namespace Flicked.Api.Services;
 
@@ -335,52 +337,111 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
 
     /* The phases that end on a clock rather than an answer.
 
-       Both are failures of attention, and both put the innocent back where they
-       were: a match nobody finished accepting is cancelled and the players who
-       did accept go back to the front of the queue, because they did nothing
-       wrong and should not lose their place. */
+       Accepting and voting are failures of attention, and both put the innocent
+       back where they were: a match nobody finished accepting is cancelled and
+       the players who did accept go back to the front of the queue, because they
+       did nothing wrong and should not lose their place.
+
+       Read without tracking and moved with conditional updates, so nothing here
+       writes back a copy that went stale while it was being looked at. A decline
+       landing in between wins or loses cleanly in the database; it is never
+       overwritten. */
     public async Task<(int cancelled, int started)> AdvancePhasesAsync(CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
         var cancelled = 0;
         var started = 0;
 
-        var pending = await db.Matches
+        var due = await db.Matches
+            .AsNoTracking()
             .Include(m => m.Players)
             .Where(m => m.Status == MatchStatus.Accepting || m.Status == MatchStatus.Voting)
             .ToListAsync(ct);
 
-        foreach (var match in pending)
+        foreach (var match in due)
         {
             var age = now - match.PlayedAt;
 
-            if (match.Status == MatchStatus.Accepting)
+            switch (match.Status)
             {
-                if (match.Players.All(p => p.AcceptedAt is not null))
-                {
-                    match.Status = MatchStatus.Voting;
-                    match.PlayedAt = now;                 // the vote clock starts here
-                    log.LogInformation("Match {MatchId}: everyone accepted, voting", match.Id);
-                }
-                else if (age > AcceptWindow)
-                {
-                    match.Status = MatchStatus.Cancelled;
-                    cancelled++;
-                    await RequeueAsync(match, ct);
-                    log.LogInformation("Match {MatchId} cancelled: not everyone accepted", match.Id);
-                }
-            }
-            else if (age > VoteWindow || match.Players.All(p => p.MapVote is not null))
-            {
-                match.Map = WinningMap(match);
-                match.Status = MatchStatus.Pending;       // ready for a server
-                started++;
-                log.LogInformation("Match {MatchId}: {Map} won the vote", match.Id, match.Map);
+                case MatchStatus.Accepting when match.Players.All(p => p.AcceptedAt is not null):
+                    if (await MoveAsync(match.Id, MatchStatus.Accepting,
+                            s => s.SetProperty(m => m.Status, MatchStatus.Voting)
+                                  .SetProperty(m => m.PlayedAt, now), ct))
+                        log.LogInformation("Match {MatchId}: everyone accepted, voting", match.Id);
+                    break;
+
+                case MatchStatus.Accepting when age > AcceptWindow:
+                    if (await CancelAsync(match.Id, m => m.Status == MatchStatus.Accepting, requeue: true, ct: ct))
+                    {
+                        cancelled++;
+                        log.LogInformation("Match {MatchId} cancelled: not everyone accepted", match.Id);
+                    }
+                    break;
+
+                case MatchStatus.Voting when age > VoteWindow || match.Players.All(p => p.MapVote is not null):
+                    var map = WinningMap(match);
+                    if (await MoveAsync(match.Id, MatchStatus.Voting,
+                            s => s.SetProperty(m => m.Status, MatchStatus.Pending)   // ready for a server
+                                  .SetProperty(m => m.Map, map), ct))
+                    {
+                        started++;
+                        log.LogInformation("Match {MatchId}: {Map} won the vote", match.Id, map);
+                    }
+                    break;
             }
         }
 
-        if (pending.Count > 0) await db.SaveChangesAsync(ct);
         return (cancelled, started);
+    }
+
+    /* Somebody said no. The match is cancelled for everyone, and the others go
+       back exactly as a timeout would put them back: whole parties that all
+       accepted.
+
+       Not the decliner's party, even if the decliner had accepted first. They
+       have just said they do not want a match, and requeueing them would offer
+       them the next one within seconds.
+
+       False when the match had already moved on, to the vote or to the timeout's
+       cancel: the database let one of them decide, and it was not this. */
+    public Task<bool> DeclineAsync(int matchId, int playerId, CancellationToken ct = default) =>
+        CancelAsync(matchId, m => m.Status == MatchStatus.Accepting, requeue: true, declinedBy: playerId, ct);
+
+    /// Applies `move` only if the match is still `from`. True if it did.
+    private async Task<bool> MoveAsync(int matchId, MatchStatus from,
+                                       Action<UpdateSettersBuilder<Match>> move, CancellationToken ct) =>
+        await db.Matches
+            .Where(m => m.Id == matchId && m.Status == from)
+            .ExecuteUpdateAsync(move, ct) == 1;
+
+    /* Cancel a match, if `still` holds for it, and say whether this call did.
+
+       The same claim on a row as MatchResults.FinishAsync: one conditional UPDATE
+       decides, so a decline and the timeout cannot both act on one match. The
+       loser changes nothing at all, the queue included, which is what stops a
+       party being put back twice. */
+    private async Task<bool> CancelAsync(int matchId, Expression<Func<Match, bool>> still, bool requeue,
+                                         int? declinedBy = null, CancellationToken ct = default)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var claimed = await db.Matches
+            .Where(m => m.Id == matchId)
+            .Where(still)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, MatchStatus.Cancelled), ct);
+
+        if (claimed == 0)
+        {
+            await tx.RollbackAsync(ct);
+            return false;
+        }
+
+        if (requeue) await RequeueAsync(matchId, declinedBy, ct);
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return true;
     }
 
     /// Most votes wins; ties, and a vote nobody cast, are settled at random.
@@ -406,18 +467,21 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
        were going to play together, and putting the rest back in alone is the
        opposite of what they queued for.
 
+       `declinedBy` counts as not having answered, whatever their row says, so a
+       decliner who accepted first still takes their own party out with them.
+
        Four indexed queries however many players were in the match, rather than
-       one per player: which parties they are in, who else is in those, and which
-       are somehow already waiting. */
-    private async Task RequeueAsync(Match match, CancellationToken ct)
+       one per player: who accepted, which parties they are in, who else is in
+       those, and which are somehow already waiting. */
+    private async Task RequeueAsync(int matchId, int? declinedBy, CancellationToken ct)
     {
         var mode = ServerType.Competitive;   // one mode for now; the match knows no better
         var joined = DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1);   // ahead of newcomers
 
-        var accepted = match.Players
-            .Where(p => p.AcceptedAt is not null)
+        var accepted = await db.MatchPlayers
+            .Where(p => p.MatchId == matchId && p.AcceptedAt != null && p.PlayerId != declinedBy)
             .Select(p => p.PlayerId)
-            .ToList();
+            .ToListAsync(ct);
         if (accepted.Count == 0) return;
 
         /* Their party as it stands now rather than as it was when the match
