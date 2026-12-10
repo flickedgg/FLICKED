@@ -306,6 +306,12 @@ pub async fn queue_decline() -> Result<Option<Value>, String> {
     send(Method::POST, url("/api/queue/decline")?).await
 }
 
+/// Leave a match before it is live, which cancels it for everyone.
+#[tauri::command]
+pub async fn queue_leave_match() -> Result<Option<Value>, String> {
+    send(Method::POST, url("/api/queue/leave-match")?).await
+}
+
 #[tauri::command]
 pub async fn queue_vote(map: String) -> Result<Option<Value>, String> {
     send_json(Method::POST, url("/api/queue/vote")?, serde_json::json!({ "map": map })).await

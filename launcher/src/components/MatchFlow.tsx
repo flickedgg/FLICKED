@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { MAP_CODE, MAP_POOL } from "../data/demo";
 import { MAP_IMAGE } from "../lib/maps";
 import { ACCEPT_SECONDS, VOTE_SECONDS, type Queue } from "../hooks/useQueue";
@@ -25,6 +25,24 @@ function Found({ queue }: { queue: Queue }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/* Leaving cancels the match for the other nine as well, so it takes a second
+   click. Inline rather than confirm(): the launcher has no native dialogs, and
+   not every platform's webview shows one. The error is repeated here because
+   this overlay covers the Play view, where it is normally shown. */
+function LeaveMatch({ queue }: { queue: Queue }) {
+  const [sure, setSure] = useState(false);
+  return (
+    <>
+      <div className="mf-join">
+        <button className="text-btn" onClick={sure ? queue.leaveMatch : () => setSure(true)}>
+          {sure ? "Leave and cancel the match for everyone?" : "Leave match"}
+        </button>
+      </div>
+      {queue.error && <p className="mf-note" role="alert">{queue.error}</p>}
+    </>
   );
 }
 
@@ -77,6 +95,7 @@ function Vote({ queue }: { queue: Queue }) {
         })}
       </div>
       <p className="vote-note">Most votes wins. A tie is settled at random.</p>
+      <LeaveMatch queue={queue} />
     </div>
   );
 }
@@ -99,6 +118,7 @@ function Connecting({ queue }: { queue: Queue }) {
           <button className="btn btn-primary btn-lg" onClick={queue.joinServer}>Join the server</button>
         </div>
       )}
+      <LeaveMatch queue={queue} />
     </div>
   );
 }
