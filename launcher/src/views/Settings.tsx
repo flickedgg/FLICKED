@@ -7,17 +7,11 @@ import { openExternal } from "../lib/openExternal";
 const REPO = "https://github.com/flickedgg/FLICKED";
 
 type Prefs = {
-  startWithWindows: boolean;
-  minimizeToTray: boolean;
-  closeOnLaunch: boolean;
   discordActivity: boolean;
   motion: Motion;
 };
 
 const DEFAULTS: Prefs = {
-  startWithWindows: false,
-  minimizeToTray: true,
-  closeOnLaunch: false,
   discordActivity: true,
   motion: "system",
 };
@@ -29,8 +23,12 @@ function load(): Prefs {
     /* cs2Path and launchOptions were the Game section, removed because Steam
        already owns both: CS2 is launched through steam://, which finds the
        install itself and applies the launch options set in Steam. Discarded on
-       read so a value nobody can change no longer rides along in storage. */
-    const { reduceMotion: _old, cs2Path: _path, launchOptions: _opts, ...saved } =
+       read so a value nobody can change no longer rides along in storage.
+       Start with Windows, Minimize to tray and Hide while in a match went the
+       same way: saved, shown, and never acted on. They come back with the tray
+       and autostart plugins that would make them true. */
+    const { reduceMotion: _old, cs2Path: _path, launchOptions: _opts,
+            startWithWindows: _start, minimizeToTray: _tray, closeOnLaunch: _hide, ...saved } =
       JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}");
     return { ...DEFAULTS, ...saved, motion: storedMotion() };
   } catch { return DEFAULTS; }
@@ -114,12 +112,6 @@ export default function Settings() {
 
         <section className="card settings">
           <p className="stat-k">Launcher</p>
-          <Toggle label="Start with Windows" hint="Open FLICKED in the background when you sign in."
-            checked={prefs.startWithWindows} onChange={v => set("startWithWindows", v)} />
-          <Toggle label="Minimize to tray" hint="Closing the window keeps FLICKED running."
-            checked={prefs.minimizeToTray} onChange={v => set("minimizeToTray", v)} />
-          <Toggle label="Hide while in a match" hint="Frees memory for CS2 while you play."
-            checked={prefs.closeOnLaunch} onChange={v => set("closeOnLaunch", v)} />
           <Toggle label="Show activity on Discord" hint="Friends see your queue, party and match on your Discord profile."
             checked={prefs.discordActivity} onChange={v => set("discordActivity", v)} />
           <Choice
