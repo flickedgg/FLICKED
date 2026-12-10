@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MAP_CODE, MAP_NAME } from "../data/demo";
 import {
-  connectToMatch, queueAccept, queueDecline, queueJoin, queueLeave, queueState, queueVote,
+  connectToMatch, queueAccept, queueDecline, queueJoin, queueLeave, queueLeaveMatch, queueState, queueVote,
   type QueueState,
 } from "../lib/queue";
 
@@ -128,6 +128,8 @@ export function useQueue() {
     cancel: () => act(queueLeave),
     accept: () => act(queueAccept),
     decline: () => act(queueDecline),
+    /// before it is live only; the backend refuses a live match with a message
+    leaveMatch: () => act(queueLeaveMatch),
     vote: (name: string) => act(() => queueVote(MAP_CODE[name] ?? name)),
   };
 }

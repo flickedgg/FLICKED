@@ -29,6 +29,7 @@ export const queueJoin = (mode: string) => invoke<QueueState | null>("queue_join
 export const queueLeave = () => invoke<QueueState | null>("queue_leave");
 export const queueAccept = () => invoke<QueueState | null>("queue_accept");
 export const queueDecline = () => invoke<QueueState | null>("queue_decline");
+export const queueLeaveMatch = () => invoke<QueueState | null>("queue_leave_match");
 export const queueVote = (map: string) => invoke<QueueState | null>("queue_vote", { map });
 
 /* Hands the server to Steam, which passes it to CS2 if the game is running and

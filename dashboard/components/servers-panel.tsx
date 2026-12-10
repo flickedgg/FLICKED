@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ServerForm } from "@/components/server-form";
 import {
-  addServer, deleteServer, editServer, listServers, rotateToken, startMatch,
+  addServer, cancelMatch, deleteServer, editServer, listServers, rotateToken, startMatch,
   type Server, type ServerForm as Form,
 } from "@/lib/servers";
 
@@ -63,6 +63,11 @@ export function ServersPanel() {
   const remove = (server: Server) => {
     if (!confirm(`Remove ${server.name}? This cannot be undone.`)) return;
     act(() => deleteServer(server.id));
+  };
+
+  const cancel = (server: Server, matchId: number) => {
+    if (!confirm(`Cancel match #${matchId} on ${server.name}? Nobody is put back in the queue.`)) return;
+    act(() => cancelMatch(matchId));
   };
 
   /* Points a waiting match at this server. The backend refuses anything else
@@ -180,6 +185,9 @@ export function ServersPanel() {
                     <span className="flex flex-wrap justify-end gap-2">
                       <Action onClick={() => { setStarting(s); setError(null); }}
                               disabled={busy || s.status !== "Idle"}>Start match</Action>
+                      {s.currentMatchId !== null && (
+                        <Action onClick={() => cancel(s, s.currentMatchId!)} disabled={busy} danger>Cancel match</Action>
+                      )}
                       <Action onClick={() => setEditing(s)} disabled={busy}>Edit</Action>
                       <Action onClick={() => newToken(s)} disabled={busy}>New token</Action>
                       <Action onClick={() => remove(s)} disabled={busy} danger>Remove</Action>

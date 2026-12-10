@@ -13,6 +13,7 @@ namespace Flicked.Api.Controllers;
      GET    /api/queue            where you are: waiting, accepting, voting, playing
      POST   /api/queue/accept     accept the match you were offered
      POST   /api/queue/decline    decline it, which cancels it for everyone
+     POST   /api/queue/leave-match   leave it later, before it is live: the same as declining
      POST   /api/queue/vote       vote for a map
 
    Everything works on the signed-in player. There is no "on behalf of" anywhere:
@@ -220,6 +221,43 @@ public class QueueController(FlickedDbContext db, CurrentPlayer current, Parties
             return Conflict("That match has already moved on.");
 
         log.LogInformation("Player {PlayerId} declined match {MatchId}", me.Id, row.MatchId);
+        return await State(ct);
+    }
+
+    /* Leaving a match after accepting it, during the vote or while the server is
+       being prepared. The match is cancelled for everyone, exactly as a decline
+       cancels it (see Matchmaker.LeaveAsync); during the accept it *is* a decline.
+
+       Not once it is live: people are playing on a server by then, and ending
+       that is an admin's call, not one player's. */
+    [HttpPost("leave-match")]
+    public async Task<IActionResult> LeaveMatch(CancellationToken ct)
+    {
+        var me = await current.GetAsync(ct);
+        if (me is null) return Unauthorized();
+
+        var row = await db.MatchPlayers
+            .Where(mp => mp.PlayerId == me.Id
+                      && (mp.Match!.Status == MatchStatus.Accepting
+                       || mp.Match.Status == MatchStatus.Voting
+                       || mp.Match.Status == MatchStatus.Pending
+                       || mp.Match.Status == MatchStatus.Live))
+            .OrderByDescending(mp => mp.MatchId)
+            .Select(mp => new { mp.MatchId, mp.Match!.Status })
+            .FirstOrDefaultAsync(ct);
+
+        if (row is null) return NotFound("You are not in a match.");
+        if (row.Status == MatchStatus.Live) return Conflict("This match is live. Ask an admin to cancel it.");
+
+        switch (await matchmaker.LeaveAsync(row.MatchId, me.Id, ct))
+        {
+            case Matchmaker.CancelOutcome.BeingStarted:
+                return Conflict("Your match is being put on a server. Try again in a moment.");
+            case Matchmaker.CancelOutcome.MovedOn:
+                return Conflict("That match has already moved on.");
+        }
+
+        log.LogInformation("Player {PlayerId} left match {MatchId}", me.Id, row.MatchId);
         return await State(ct);
     }
 

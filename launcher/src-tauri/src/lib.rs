@@ -32,6 +32,7 @@ pub fn run() {
             api::queue_leave,
             api::queue_accept,
             api::queue_decline,
+            api::queue_leave_match,
             api::queue_vote,
             api::connect_to_match,
         ])
