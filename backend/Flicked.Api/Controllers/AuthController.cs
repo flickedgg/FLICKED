@@ -27,12 +27,16 @@ public class AuthController(
     private static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
     private static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(2);
 
+    // one spelling each, because Steam's answer is checked against the URL we sent it to
+    private const string LauncherCallback = "/auth/steam/callback";
+    private const string WebCallbackPath = "/auth/web/callback";
+
     [HttpGet("steam/login")]
     public IActionResult Login([FromQuery] int port)
     {
         if (port is < 1024 or > 65535) return BadRequest("Bad port.");
 
-        var callback = $"{PublicUrl()}/auth/steam/callback?port={port}";
+        var callback = $"{PublicUrl()}{LauncherCallback}?port={port}";
 
         return Redirect(SteamOpenId.BuildLoginUrl(callback, PublicUrl()));
     }
@@ -42,7 +46,7 @@ public class AuthController(
     {
         if (port is < 1024 or > 65535) return BadRequest("Bad port.");
 
-        var steamId = await steam.VerifyAsync(Request.Query, ct);
+        var steamId = await steam.VerifyAsync(Request.Query, PublicUrl() + LauncherCallback, ct);
         if (steamId is null) return Unauthorized("Steam could not confirm that sign-in.");
 
         var player = await FindOrCreatePlayerAsync(steamId, ct);
@@ -71,14 +75,14 @@ public class AuthController(
     [HttpGet("web/login")]
     public IActionResult WebLogin([FromQuery] string? returnTo)
     {
-        var callback = $"{PublicUrl()}/auth/web/callback?returnTo={Uri.EscapeDataString(SafePath(returnTo))}";
+        var callback = $"{PublicUrl()}{WebCallbackPath}?returnTo={Uri.EscapeDataString(SafePath(returnTo))}";
         return Redirect(SteamOpenId.BuildLoginUrl(callback, PublicUrl()));
     }
 
     [HttpGet("web/callback")]
     public async Task<IActionResult> WebCallback([FromQuery] string? returnTo, CancellationToken ct)
     {
-        var steamId = await steam.VerifyAsync(Request.Query, ct);
+        var steamId = await steam.VerifyAsync(Request.Query, PublicUrl() + WebCallbackPath, ct);
         if (steamId is null) return Unauthorized("Steam could not confirm that sign-in.");
 
         var player = await FindOrCreatePlayerAsync(steamId, ct);
@@ -117,14 +121,18 @@ public class AuthController(
         var now = DateTimeOffset.UtcNow;
         var hash = Secrets.Hash(body.Code);
 
+        /* The claim, as one conditional UPDATE (like MatchResults.FinishAsync).
+           Reading the code and then marking it used let two exchanges at once
+           both read it unused and both get a session. */
+        var claimed = await db.LoginCodes
+            .Where(c => c.CodeHash == hash && c.UsedAt == null && c.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now), ct);
+
+        if (claimed != 1) return Unauthorized("That sign-in link is no longer valid.");
+
         var code = await db.LoginCodes
             .Include(c => c.Player)
-            .FirstOrDefaultAsync(c => c.CodeHash == hash, ct);
-
-        if (code is null || code.UsedAt is not null || code.ExpiresAt <= now)
-            return Unauthorized("That sign-in link is no longer valid.");
-
-        code.UsedAt = now;
+            .SingleAsync(c => c.CodeHash == hash, ct);
 
         var token = Secrets.New();
         var session = new Session

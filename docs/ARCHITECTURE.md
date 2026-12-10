@@ -165,7 +165,11 @@ sets an **HttpOnly cookie** and redirects back, because a browser cannot keep a
 token safely. `CurrentPlayer` accepts either.
 
 **Verification is server to server.** Everything arriving from the browser is a
-claim; only Steam confirming it makes it true.
+claim; only Steam confirming it makes it true. But Steam confirms an assertion
+for *any* site that signs people in with Steam, so before asking, the backend
+checks the assertion was issued for its own callback: `return_to` must be this
+callback (from `Steam:PublicUrl`) with exactly this request's query, signed by
+Steam's endpoint, and recent (see `SteamOpenId.Refuse`).
 
 ---
 
