@@ -121,14 +121,18 @@ public class AuthController(
         var now = DateTimeOffset.UtcNow;
         var hash = Secrets.Hash(body.Code);
 
+        /* The claim, as one conditional UPDATE (like MatchResults.FinishAsync).
+           Reading the code and then marking it used let two exchanges at once
+           both read it unused and both get a session. */
+        var claimed = await db.LoginCodes
+            .Where(c => c.CodeHash == hash && c.UsedAt == null && c.ExpiresAt > now)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now), ct);
+
+        if (claimed != 1) return Unauthorized("That sign-in link is no longer valid.");
+
         var code = await db.LoginCodes
             .Include(c => c.Player)
-            .FirstOrDefaultAsync(c => c.CodeHash == hash, ct);
-
-        if (code is null || code.UsedAt is not null || code.ExpiresAt <= now)
-            return Unauthorized("That sign-in link is no longer valid.");
-
-        code.UsedAt = now;
+            .SingleAsync(c => c.CodeHash == hash, ct);
 
         var token = Secrets.New();
         var session = new Session
