@@ -79,3 +79,9 @@ export const startMatch = (id: number, matchId: number) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ matchId }),
   });
+
+/* Cancels the match a server holds: its server is released and nobody is put
+   back in the queue. Matches have no admin page, so this lives beside the pool
+   that shows them. */
+export const cancelMatch = (matchId: number) =>
+  send<void>(`${API}/api/admin/matches/${matchId}/cancel`, { method: "POST" });
