@@ -446,6 +446,53 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
     public Task<bool> DeclineAsync(int matchId, int playerId, CancellationToken ct = default) =>
         CancelAsync(matchId, m => m.Status == MatchStatus.Accepting, requeue: true, declinedBy: playerId, ct);
 
+    /// What became of a cancel somebody asked for.
+    public enum CancelOutcome { Cancelled, BeingStarted, MovedOn }
+
+    /* A player walks out before the match is live: a decline, later.
+
+       The same outcome as declining, for the same reasons: everyone else whose
+       whole party accepted goes back to the front of the queue, and the leaver's
+       party does not. Accepting counts too, so a leave that lands while the
+       accept is still open is simply a decline rather than an error.
+
+       Live is not included. A game is being played on a server by then, and one
+       player's click should not end it for nine others; an admin can. */
+    public Task<CancelOutcome> LeaveAsync(int matchId, int playerId, CancellationToken ct = default) =>
+        CancelUnlessStartingAsync(matchId,
+            m => m.Status == MatchStatus.Accepting || m.Status == MatchStatus.Voting || m.Status == MatchStatus.Pending,
+            requeue: true, declinedBy: playerId, ct);
+
+    /* An admin ends a match by hand, in any state that has not already ended.
+
+       Nobody is requeued. An admin cancels because something is wrong with this
+       match, and putting its players straight back would hand most of them the
+       same problem a few seconds later. They are free to queue themselves. */
+    public Task<CancelOutcome> CancelByAdminAsync(int matchId, CancellationToken ct = default) =>
+        CancelUnlessStartingAsync(matchId,
+            m => m.Status != MatchStatus.Finished && m.Status != MatchStatus.Cancelled,
+            requeue: false, declinedBy: null, ct);
+
+    /* The Starting entry, as CancelStrandedAsync takes it, so a person's cancel
+       never lands while the match is halfway onto a server. Refused rather than
+       waited for: a start can take a minute of map loading, which is too long to
+       hold a request open, and the start may well make the cancel pointless. */
+    private async Task<CancelOutcome> CancelUnlessStartingAsync(
+        int matchId, Expression<Func<Match, bool>> still, bool requeue, int? declinedBy, CancellationToken ct)
+    {
+        if (!MatchmakerJanitor.Starting.TryAdd(matchId, 0)) return CancelOutcome.BeingStarted;
+        try
+        {
+            return await CancelAsync(matchId, still, requeue, declinedBy, ct)
+                ? CancelOutcome.Cancelled
+                : CancelOutcome.MovedOn;
+        }
+        finally
+        {
+            MatchmakerJanitor.Starting.TryRemove(matchId, out _);
+        }
+    }
+
     /* One of the three deadlines in AdvancePhasesAsync has passed for this match.
 
        The condition each cancel is gated on is the one that found it, so a match
