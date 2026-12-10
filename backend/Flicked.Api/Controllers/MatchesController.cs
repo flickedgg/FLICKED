@@ -30,7 +30,8 @@ public class MatchesController : ControllerBase
         var playerId = player.Id;
 
         var rows = await _db.MatchPlayers
-            .Where(mp => mp.PlayerId == playerId)
+            // a cancelled or unfinished match has no result to show: it would read as a 0-0 draw
+            .Where(mp => mp.PlayerId == playerId && mp.Match!.Status == MatchStatus.Finished)
             .OrderByDescending(mp => mp.Match!.PlayedAt)
             .Select(mp => new
             {
@@ -46,7 +47,7 @@ public class MatchesController : ControllerBase
                 mp.RatingDelta,
             })
             .AsNoTracking()
-            .ToListAsync();
+            .ToListAsync(ct);
 
         var matches = rows.Select(r =>
         {

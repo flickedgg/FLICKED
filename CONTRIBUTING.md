@@ -59,7 +59,7 @@ The website and dashboard are `npm install && npm run dev` in their own folders.
 dotnet test backend
 ```
 
-70 tests, about 30 seconds. They need **Docker running**, because they run against
+About half a minute. The tests need **Docker running**, because they run against
 a real PostgreSQL database — `flicked_test`, which the fixture creates and
 migrates by itself on first run. You do not need to set it up.
 
@@ -153,7 +153,7 @@ commits beat one large one.
 
 **In the pull request, say what you verified.** Something like:
 
-> Ran `dotnet test backend` — 70 passed. Checked `cargo check` and `tsc`.
+> Ran `dotnet test backend` — all passed. Checked `cargo check` and `tsc`.
 > Did not test against a real CS2 server.
 
 That last line is the important one. **Never say something ran when it did not.**

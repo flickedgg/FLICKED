@@ -164,7 +164,8 @@ public class AuthController(
            A stored "kd" column would be another number that can drift from the
            matches it claims to summarise. Only the columns needed are fetched. */
         var rows = await db.MatchPlayers
-            .Where(mp => mp.PlayerId == player.Id)
+            // only finished matches: a cancelled one is a 0-0 that would count as played and not won
+            .Where(mp => mp.PlayerId == player.Id && mp.Match!.Status == MatchStatus.Finished)
             .Select(mp => new
             {
                 mp.Kills,

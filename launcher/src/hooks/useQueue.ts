@@ -110,6 +110,9 @@ export function useQueue() {
     votesFor: (name: string) => state?.votes?.[MAP_CODE[name] ?? name] ?? 0,
     votesCast: Object.values(state?.votes ?? {}).reduce((a, b) => a + b, 0),
 
+    /// the match is being played: the launcher steps aside and keeps only a rejoin pill
+    live: state?.phase === "live",
+
     /// "host:port" of the server holding the match, once there is one
     connect: state?.connect ?? null,
 

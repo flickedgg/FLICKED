@@ -46,7 +46,9 @@ export default function App() {
 
       <StatusBar />
 
-      {queue.phase !== "idle" && queue.phase !== "searching" && <MatchFlow queue={queue} />}
+      {/* Not while the match is live: a modal over the whole launcher for 40 minutes
+          is a launcher nobody can use. The title bar keeps a rejoin pill instead. */}
+      {queue.phase !== "idle" && queue.phase !== "searching" && !queue.live && <MatchFlow queue={queue} />}
     </div>
   );
 }
