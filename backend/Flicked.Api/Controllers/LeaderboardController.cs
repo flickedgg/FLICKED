@@ -22,6 +22,9 @@ public class LeaderboardController : ControllerBase
            a second round trip per player: Postgres runs it alongside the scan and
            the whole board stays one query, however long it gets. */
         var players = await _db.Players
+            /* Only people who signed in. The seeded demo rows have no Steam ID, and
+               every real account gets one at sign-in, so this is what tells them apart. */
+            .Where(p => p.SteamId != null)
             .OrderByDescending(p => p.Rating)
             .Select(p => new
             {

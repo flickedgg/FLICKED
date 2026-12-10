@@ -333,6 +333,7 @@ img{ display:block; }
   font-family:var(--ff-display); font-size:22px; font-weight:700; text-transform:uppercase; color:var(--foreground); line-height:1.1;
 }
 .launch-sub{ font-size:13px; color:var(--subtle); }
+.launch-sub.is-error{ color:var(--primary-light); }
 .launch-clock{ font-family:var(--ff-mono); font-size:26px; color:var(--foreground); }
 
 /* party cards ---------------------------------------------- */

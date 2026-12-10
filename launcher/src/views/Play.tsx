@@ -91,8 +91,8 @@ export function Play({ queue, party, social, mode, setMode }: {
               <>
                 <div className="launch-info">
                   <span className="launch-state">{current.name}</span>
-                  <span className="launch-sub">
-                    {party.pending.length
+                  <span className={`launch-sub${queue.error ? " is-error" : ""}`} role={queue.error ? "alert" : undefined}>
+                    {queue.error ? queue.error : party.pending.length
                       ? `Waiting for ${party.pending.map(f => f.name).join(", ")} to join`
                       : `${current.format} · ${party.members.length ? `party of ${1 + party.members.length}` : "solo"} · map vote after accept`}
                   </span>
