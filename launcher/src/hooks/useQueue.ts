@@ -67,7 +67,10 @@ export function useQueue() {
   const act = useCallback(async (run: () => Promise<QueueState | null>) => {
     setError(null);
     try {
-      setState(await run());
+      const next = await run();
+      // null is the Rust side saying there is no session: without this the button just does nothing
+      if (next === null) setError("Sign in with Steam to play.");
+      setState(next);
     } catch (e) {
       setError(String(e));
     }

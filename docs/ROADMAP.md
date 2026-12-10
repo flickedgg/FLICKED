@@ -86,8 +86,6 @@ Things that are wrong or missing today, written down so they are not rediscovere
   [ARCHITECTURE.md](./ARCHITECTURE.md#5-two-state-machines)), so nothing needs SQL
   any more. Until then its players cannot queue: there is still no admin action
   to cancel a match sooner, and a player can leave the queue but not a match.
-- **Seeded demo players** share the leaderboard with real ones on any instance
-  that ran the migrations.
 - **The live instance runs over plain HTTP**, which is a deliberate choice for
   testing among friends and is not safe for anything else. The reasoning and the
   cost are in [DEPLOY.md](./DEPLOY.md#security).
