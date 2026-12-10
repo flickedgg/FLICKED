@@ -185,17 +185,27 @@ public class ServerPool(FlickedDbContext db, Rcon rcon, ServerSecrets secrets, I
             // "echo" is the cheapest command that proves the whole path works
             var alive = await rcon.RunAsync(server.Host, server.Port, password, "echo flicked_ping", ct) is not null;
             var status = alive ? ServerStatus.Idle : ServerStatus.Offline;
+            var now = DateTimeOffset.UtcNow;
 
-            if (alive) server.LastSeenAt = DateTimeOffset.UtcNow;
-            if (server.Status != status)
+            /* Only if it is still what was pinged. A ping can take half a minute,
+               and a match may have claimed the server meanwhile; writing back what
+               was read before would turn its claim Offline, or Idle and claimable
+               a second time. The database decides, as it does for a match's status. */
+            var written = await db.Servers
+                .Where(s => s.Id == server.Id && s.Status == server.Status)
+                .ExecuteUpdateAsync(s =>
+                {
+                    s.SetProperty(x => x.Status, status);
+                    if (alive) s.SetProperty(x => x.LastSeenAt, now);
+                }, ct);
+
+            if (written == 1 && server.Status != status)
             {
                 log.LogInformation("Server {Name} is now {Status}", server.Name, status);
-                server.Status = status;
                 changed++;
             }
         }
 
-        if (servers.Count > 0) await db.SaveChangesAsync(ct);
         return changed;
     }
 
@@ -207,25 +217,32 @@ public class ServerPool(FlickedDbContext db, Rcon rcon, ServerSecrets secrets, I
             .Where(s => s.LeaseUntil != null && s.LeaseUntil < now)
             .ToListAsync(ct);
 
+        /* Each write repeats the condition that found the row. A lease runs out at
+           the same deadline the matchmaker gives up on a match, so going_live, a
+           cancel or a fresh claim can land between the read and the write; one
+           that renewed or released the lease must not be undone by a stale view. */
+        var reclaimed = 0;
         foreach (var server in expired)
         {
+            if (await db.Servers
+                    .Where(s => s.Id == server.Id && s.LeaseUntil != null && s.LeaseUntil < now)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(x => x.Status, ServerStatus.Idle)
+                        .SetProperty(x => x.CurrentMatchId, (int?)null)
+                        .SetProperty(x => x.LeaseUntil, (DateTimeOffset?)null), ct) == 0) continue;
+
             log.LogWarning("Lease expired on {Name} (match {MatchId}); returning it to the pool",
                 server.Name, server.CurrentMatchId);
-            server.Status = ServerStatus.Idle;
-            server.CurrentMatchId = null;
-            server.LeaseUntil = null;
+            reclaimed++;
         }
 
         // Quiet servers stop being handed out. Anything mid-match is left alone:
         // its lease is the thing that decides, not its silence.
-        var quiet = await db.Servers
+        var offline = await db.Servers
             .Where(s => s.Status == ServerStatus.Idle
                      && (s.LastSeenAt == null || s.LastSeenAt < now - Silence))
-            .ToListAsync(ct);
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ServerStatus.Offline), ct);
 
-        foreach (var server in quiet) server.Status = ServerStatus.Offline;
-
-        if (expired.Count > 0 || quiet.Count > 0) await db.SaveChangesAsync(ct);
-        return (expired.Count, quiet.Count);
+        return (reclaimed, offline);
     }
 }

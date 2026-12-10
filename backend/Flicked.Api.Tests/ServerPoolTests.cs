@@ -197,4 +197,146 @@ public class ServerPoolTests(PoolFixture fixture)
         await using var check = fixture.NewContext();
         Assert.Equal(ServerStatus.Hosting, (await check.Servers.SingleAsync(s => s.Id == server.Id)).Status);
     }
+
+    /* The sweep read a lease that had run out, and going_live renewed it before
+       the sweep wrote. Writing what it read would put a live match's server back
+       in the pool, ready to be handed to a second match.
+
+       Deterministic rather than lucky: the renewal is held uncommitted, so the
+       sweep's read sees the expired row and its write queues behind the renewal's
+       lock; only once Postgres shows it waiting does the renewal commit. */
+    [Fact]
+    public async Task Sweep_leaves_a_lease_renewed_while_it_ran()
+    {
+        await fixture.ResetServersAsync();
+        var server = await fixture.AddServerAsync("renewed", ServerStatus.Reserved);
+
+        await using (var setup = fixture.NewContext())
+        {
+            await setup.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.CurrentMatchId, Match1)
+                .SetProperty(x => x.LeaseUntil, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1)));
+        }
+
+        await using var renew = fixture.NewContext();
+        await using var tx = await renew.Database.BeginTransactionAsync();
+        await renew.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.Status, ServerStatus.Hosting)
+            .SetProperty(x => x.LeaseUntil, DateTimeOffset.UtcNow + ServerPool.MatchLease));
+
+        await using var db = fixture.NewContext();
+        var sweep = fixture.NewPool(db).SweepAsync();
+        await WaitForALockWaitAsync();
+        await tx.CommitAsync();
+        var (reclaimed, _) = await sweep;
+
+        Assert.Equal(0, reclaimed);
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Hosting, after.Status);
+        Assert.Equal(Match1, after.CurrentMatchId);
+        Assert.True(after.LeaseUntil > DateTimeOffset.UtcNow);
+    }
+
+    /* The health check pings servers one at a time, and a ping that does not
+       answer takes half a minute of retries. A match can claim the server in that
+       time, and whatever the ping then says, the claim must stand: the check
+       judged a free server, and this one no longer is.
+
+       Offline then answering is the same race the other way round: a heartbeat
+       brings the server back, a match claims it, and the check's "it answered, so
+       Idle" must not land on the claim either. */
+    [Theory]
+    [InlineData(ServerStatus.Idle, false)]
+    [InlineData(ServerStatus.Idle, true)]
+    [InlineData(ServerStatus.Offline, true)]
+    public async Task A_claim_made_during_a_health_check_survives_it(ServerStatus checkedAs, bool answers)
+    {
+        await fixture.ResetServersAsync();
+        var hold = new TaskCompletionSource();
+        using var fake = new RconTests.FakeRconServer([], acceptPassword: answers, hold.Task);
+        var server = await AddPingableServerAsync("racing", checkedAs, fake.Port);
+
+        await using var checkDb = fixture.NewContext();
+        var check = fixture.NewPool(checkDb).CheckAsync();
+        await fake.Reached;   // the check has read the server and is waiting on its reply
+
+        // what a heartbeat does to an Offline server, since only an Idle one can be claimed
+        await using (var heartbeat = fixture.NewContext())
+        {
+            await heartbeat.Servers.Where(s => s.Id == server.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, ServerStatus.Idle));
+        }
+        await using var claimDb = fixture.NewContext();
+        Assert.NotNull(await fixture.NewPool(claimDb).ClaimAsync(ServerType.Competitive, Match1, server.Id));
+
+        hold.SetResult();
+        await check;
+
+        await using var verify = fixture.NewContext();
+        var after = await verify.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Reserved, after.Status);
+        Assert.Equal(Match1, after.CurrentMatchId);
+        Assert.True(after.LeaseUntil > DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task An_offline_server_that_answers_becomes_idle()
+    {
+        await fixture.ResetServersAsync();
+        using var fake = new RconTests.FakeRconServer([], acceptPassword: true);
+        var server = await AddPingableServerAsync("back", ServerStatus.Offline, fake.Port,
+                                                  lastSeen: DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+
+        await using var db = fixture.NewContext();
+        Assert.Equal(1, await fixture.NewPool(db).CheckAsync());
+
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Idle, after.Status);
+        Assert.True(after.LastSeenAt > DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public async Task An_idle_server_that_stops_answering_goes_offline()
+    {
+        await fixture.ResetServersAsync();
+        using var fake = new RconTests.FakeRconServer([], acceptPassword: false);
+        var server = await AddPingableServerAsync("gone", ServerStatus.Idle, fake.Port);
+
+        await using var db = fixture.NewContext();
+        Assert.Equal(1, await fixture.NewPool(db).CheckAsync());
+
+        await using var check = fixture.NewContext();
+        Assert.Equal(ServerStatus.Offline, (await check.Servers.SingleAsync(s => s.Id == server.Id)).Status);
+    }
+
+    /// A server whose RCON is the fake on `port`, so the health check really pings it.
+    private async Task<GameServer> AddPingableServerAsync(string name, ServerStatus status, int port,
+                                                          DateTimeOffset? lastSeen = null)
+    {
+        var server = await fixture.AddServerAsync(name, status, lastSeen);
+        await using var db = fixture.NewContext();
+        await db.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.Host, "127.0.0.1")
+            .SetProperty(x => x.Port, port)
+            .SetProperty(x => x.RconPasswordEncrypted, fixture.ServerSecrets.Encrypt("secret")));
+        return server;
+    }
+
+    /// Until some connection to the test database is blocked waiting on a row lock.
+    private async Task WaitForALockWaitAsync()
+    {
+        await using var db = fixture.NewContext();
+        for (var i = 0; i < 500; i++)
+        {
+            var waiting = await db.Database.SqlQueryRaw<int>("""
+                SELECT count(*)::int AS "Value" FROM pg_stat_activity
+                WHERE datname = 'flicked_test' AND wait_event_type = 'Lock'
+                """).SingleAsync();
+            if (waiting > 0) return;
+            await Task.Delay(20);
+        }
+        throw new TimeoutException("Nothing ever waited on the lock.");
+    }
 }

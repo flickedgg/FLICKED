@@ -47,47 +47,65 @@ public class RconTests
         Assert.Null(await rcon.RunAsync("127.0.0.1", 1, "x", "echo hi"));
     }
 
-    private sealed class FakeRconServer : IDisposable
+    /* Also what the pool's health check tests talk to (ServerPoolTests), which is
+       why it can hold its reply: `hold` keeps the answer to the password back until
+       the test has done whatever must happen while a ping is in flight, and
+       `Reached` says the ping has arrived. */
+    internal sealed class FakeRconServer : IDisposable
     {
         private readonly TcpListener _listener;
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Port { get; }
+        public Task Reached => _reached.Task;
 
-        public FakeRconServer(List<(int, string)> received, bool acceptPassword)
+        public FakeRconServer(List<(int, string)> received, bool acceptPassword, Task? hold = null)
         {
             _listener = new TcpListener(IPAddress.Loopback, 0);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _ = Task.Run(() => ServeAsync(received, acceptPassword));
+            _ = Task.Run(() => ServeAsync(received, acceptPassword, hold ?? Task.CompletedTask));
         }
 
-        private async Task ServeAsync(List<(int, string)> received, bool acceptPassword)
+        private async Task ServeAsync(List<(int, string)> received, bool acceptPassword, Task hold)
         {
-            try
+            // Connection after connection, because Rcon retries a failure on a fresh
+            // one; serving only the first left each retry hanging until it timed out.
+            while (true)
             {
-                using var client = await _listener.AcceptTcpClientAsync();
-                await using var stream = client.GetStream();
+                TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(); }
+                catch { return; }   // Dispose stopped the listener
 
-                while (true)
+                try
                 {
-                    var header = new byte[4];
-                    await stream.ReadExactlyAsync(header);
-                    var length = BinaryPrimitives.ReadInt32LittleEndian(header);
-                    var payload = new byte[length];
-                    await stream.ReadExactlyAsync(payload);
+                    using var _ = client;
+                    await using var stream = client.GetStream();
 
-                    var id = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(0));
-                    var type = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(4));
-                    var body = Encoding.ASCII.GetString(payload, 8, length - 10);
-                    received.Add((type, body));
+                    while (true)
+                    {
+                        var header = new byte[4];
+                        await stream.ReadExactlyAsync(header);
+                        var length = BinaryPrimitives.ReadInt32LittleEndian(header);
+                        var payload = new byte[length];
+                        await stream.ReadExactlyAsync(payload);
 
-                    // the protocol's way of refusing a password is to echo id -1
-                    var replyId = type == 3 && !acceptPassword ? -1 : id;
-                    await WriteAsync(stream, replyId, type == 3 ? 2 : 0, type == 3 ? "" : "ok");
+                        var id = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(0));
+                        var type = BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(4));
+                        var body = Encoding.ASCII.GetString(payload, 8, length - 10);
+                        received.Add((type, body));
 
-                    if (type == 3 && !acceptPassword) return;
+                        _reached.TrySetResult();
+                        await hold;
+
+                        // the protocol's way of refusing a password is to echo id -1
+                        var replyId = type == 3 && !acceptPassword ? -1 : id;
+                        await WriteAsync(stream, replyId, type == 3 ? 2 : 0, type == 3 ? "" : "ok");
+
+                        if (type == 3 && !acceptPassword) break;
+                    }
                 }
+                catch { /* the client hanging up ends its conversation, not the test */ }
             }
-            catch { /* the client hanging up ends the test, not a failure */ }
         }
 
         private static async Task WriteAsync(NetworkStream stream, int id, int type, string body)
