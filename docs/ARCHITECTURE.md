@@ -54,7 +54,7 @@ No client is trusted with identity, match results, or who may do what.
 graph TB
     subgraph controllers["Controllers · HTTP"]
         auth["AuthController<br/>sign-in, sessions, /me"]
-        queue["QueueController<br/>join, accept, vote"]
+        queue["QueueController<br/>join, accept, vote, leave"]
         friends["FriendsController"]
         party["PartyController<br/>invite, accept, kick"]
         social["SocialController<br/>/api/social/state, polled"]
@@ -62,6 +62,7 @@ graph TB
         news["NewsController<br/>LeaderboardController"]
         adminSrv["AdminServersController<br/>the pool, admin only"]
         adminNews["AdminNewsController<br/>the feed, admin only"]
+        adminMatch["AdminMatchesController<br/>cancel a match, admin only"]
         srvApi["MatchServerController<br/>ServersController<br/>called by CS2 servers"]
     end
 
@@ -96,6 +97,7 @@ graph TB
     social --> currentPlayer
     social --> socialSvc
     queue --> partySvc
+    queue --> matchmaker
     matches --> currentPlayer
     adminSrv --> currentPlayer
     adminSrv --> pool
@@ -103,6 +105,8 @@ graph TB
     adminSrv --> secrets
     adminNews --> currentPlayer
     adminNews --> newsSvc
+    adminMatch --> currentPlayer
+    adminMatch --> matchmaker
     news --> newsSvc
     srvApi --> serverAuth
     srvApi --> pool
@@ -225,26 +229,33 @@ stateDiagram-v2
     direction LR
     [*] --> Accepting: a full match found,<br/>or a short one after 20s
     Accepting --> Voting: everyone accepted
-    Accepting --> Cancelled: someone declined<br/>or the 20s ran out
+    Accepting --> Cancelled: someone declined or left,<br/>the 20s ran out, or an admin cancelled
     Voting --> Pending: map chosen (15s)
     Pending --> Live: going_live
     Live --> Finished: map_result / series_end
-    Pending --> Cancelled: no server ready in 2m,<br/>or nobody went live in 20m
-    Live --> Cancelled: no result in 90m
+    Voting --> Cancelled: someone left,<br/>or an admin cancelled
+    Pending --> Cancelled: no server ready in 2m,<br/>nobody went live in 20m,<br/>someone left, or an admin cancelled
+    Live --> Cancelled: no result in 90m,<br/>or an admin cancelled
     Cancelled --> Finished: a late result still counts
     Finished --> [*]
     Cancelled --> [*]
 ```
 
-Every arrow out of Accepting, Pending and Live is a conditional `UPDATE … WHERE
-Status = <expected>`, the same claim on the row that finishing a match uses, so a
-decline and the timeout cannot both happen to one match, a cancel never lands on
-a match a result has already finished, and `going_live` never revives a cancelled
-one. Who goes back to the queue depends on why it was cancelled:
+Every arrow out of Accepting, Voting, Pending and Live is a conditional `UPDATE …
+WHERE Status = <expected>`, the same claim on the row that finishing a match
+uses, so a decline and the timeout cannot both happen to one match, a cancel
+never lands on a match a result has already finished, and `going_live` never
+revives a cancelled one. The cancels a person asks for (leaving, an admin's
+cancel) also take the match's `MatchmakerJanitor.Starting` entry first, as the
+janitor's own cancels do, and are refused with "try again in a moment" while the
+match is being put on a server. Who goes back to the queue depends on why it was
+cancelled:
 
 | Cancelled because | Requeued |
 |---|---|
 | someone declined | every party whose members all accepted, except the decliner's |
+| someone left before it went live (`POST /api/queue/leave-match`) | the same as a decline: everyone else whose party all accepted, never the leaver's |
+| an admin cancelled it (`POST /api/admin/matches/{id}/cancel`) | nobody: something was wrong with this match, and they can queue themselves |
 | the 20s accept window ran out | every party whose members all accepted |
 | no server was ready within 2 minutes (`Matchmaker.ServerWindow`) | everyone |
 | nobody went live within the 20 minute reserve lease | nobody: they are probably away |
@@ -252,6 +263,8 @@ one. Who goes back to the queue depends on why it was cancelled:
 
 A result that arrives after a Live match was cancelled is still saved and rated:
 the cancel was a guess that it had been lost, and a real score proves otherwise.
+That holds for an admin's cancel too: the game was played, so it counts. A live
+match cannot be left by a player; only an admin can end it early.
 
 ```mermaid
 stateDiagram-v2
@@ -413,7 +426,7 @@ graph LR
     session["lib/session.ts<br/>forwards the cookie"]
     panels["servers-panel · news-panel<br/>client components"]
     libs["lib/servers.ts · lib/news.ts<br/>credentials: include"]
-    backend["Backend<br/>/api/admin/servers<br/>/api/admin/news"]
+    backend["Backend<br/>/api/admin/servers<br/>/api/admin/matches<br/>/api/admin/news"]
 
     routes --> shell --> session --> backend
     routes --> panels --> libs --> backend
