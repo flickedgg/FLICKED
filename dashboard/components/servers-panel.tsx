@@ -24,16 +24,14 @@ export function ServersPanel() {
   const [starting, setStarting] = useState<Server | null>(null);
   const [matchId, setMatchId] = useState("");
 
-  const reload = useCallback(async () => {
-    try {
-      setServers(await listServers());
-      setError(null);
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  /* Written as a promise chain, not async/await, so every setState sits in a
+     callback: the React Compiler lint cannot tell that code after an await is not
+     synchronous, and flags the effect below that calls this on mount. */
+  const reload = useCallback(() =>
+    listServers()
+      .then(rows => { setServers(rows); setError(null); },
+            e => { setError(String((e as Error).message)); })
+      .finally(() => setLoading(false)), []);
 
   useEffect(() => { reload(); }, [reload]);
 
