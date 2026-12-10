@@ -23,6 +23,14 @@ export function TitleBar({ queue, showQueue }: { queue: Queue; showQueue: boolea
         </button>
       )}
 
+      {queue.live && (
+        <button className="queue-pill" onClick={queue.joinServer} disabled={!queue.connect} title="Rejoin the server">
+          <i className="live-dot" />
+          Match live{queue.map ? ` · ${queue.map}` : ""}
+          <span className="queue-pill-x">Rejoin</span>
+        </button>
+      )}
+
       <div className="win-controls">
         <button aria-label="Minimize" onClick={() => win?.minimize()}>
           <svg viewBox="0 0 10 10"><path d="M1 5h8" /></svg>

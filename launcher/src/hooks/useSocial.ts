@@ -64,7 +64,14 @@ export function useSocial() {
     try {
       const state = await fetchSocialState(force ? null : etag.current);
 
-      if (state === null) { setSignedOut(true); return; }
+      /* Signed out: drop what the last account could see, or the next one signs in
+         to their party cards, and sends their ETag. */
+      if (state === null) {
+        setSignedOut(true);
+        etag.current = null;
+        setMe(0); setFriends([]); setRequests([]); setParty(null); setInvites([]);
+        return;
+      }
       setSignedOut(false);
 
       // 304: what is on screen is current, so nothing is set and nothing renders.
