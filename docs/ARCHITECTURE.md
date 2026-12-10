@@ -98,6 +98,7 @@ graph TB
     queue --> partySvc
     matches --> currentPlayer
     adminSrv --> currentPlayer
+    adminSrv --> pool
     adminSrv --> starter
     adminSrv --> secrets
     adminNews --> currentPlayer

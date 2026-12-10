@@ -33,8 +33,13 @@ public class ServerPool(FlickedDbContext db, Rcon rcon, ServerSecrets secrets, I
        FOR UPDATE locks the row this transaction picked. SKIP LOCKED tells any
        other transaction to ignore locked rows and take the next free one instead
        of queueing behind us. The result is that concurrent claims hand out
-       different servers, and nobody waits. */
-    public async Task<GameServer?> ClaimAsync(ServerType type, int matchId, CancellationToken ct = default)
+       different servers, and nobody waits.
+
+       `serverId` narrows the free server to that one, for an admin starting a
+       match on a server they picked. Same lock, same rules: a server the pool
+       would not hand to the matchmaker is not handed to an admin either. */
+    public async Task<GameServer?> ClaimAsync(ServerType type, int matchId, int? serverId = null,
+                                              CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
         var alive = now - Silence;
@@ -79,6 +84,7 @@ public class ServerPool(FlickedDbContext db, Rcon rcon, ServerSecrets secrets, I
                   AND "Status" = 'Idle'
                   AND "Type" = {type.ToString()}
                   AND "LastSeenAt" > {alive}
+                  AND ({serverId}::integer IS NULL OR "Id" = {serverId})
                 ORDER BY "LastSeenAt" DESC
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED

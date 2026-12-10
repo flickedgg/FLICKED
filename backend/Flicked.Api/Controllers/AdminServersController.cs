@@ -13,6 +13,7 @@ namespace Flicked.Api.Controllers;
      PATCH  /api/admin/servers/{id}   edit, unless it is in a match
      DELETE /api/admin/servers/{id}   remove, unless it is in a match
      POST   /api/admin/servers/{id}/token   issue a new server token
+     POST   /api/admin/servers/{id}/start-match   start a waiting match here
 
    Admins only. Every route checks, rather than trusting the dashboard to hide
    buttons: the dashboard is a convenience, the API is the rule. */
@@ -23,8 +24,7 @@ public class AdminServersController(
     CurrentPlayer current,
     ServerSecrets secrets,
     ServerPool pool,
-    Rcon rcon,
-    IConfiguration config,
+    MatchStarter starter,
     ILogger<AdminServersController> log) : ControllerBase
 {
     /* Everything the dashboard shows. No RCON password and no game password: the
@@ -185,11 +185,23 @@ public class AdminServersController(
 
     public record StartMatchRequest(int MatchId);
 
-    /* Start a match on this server, by hand.
+    /* Start a waiting match on this server, by hand.
 
-       The manual version of what the matchmaker will do automatically: claim the
-       server, hand it a one-match token, and tell it over RCON where to fetch the
-       config. Useful on its own for testing a server before anyone queues on it. */
+       Only a Pending match with no server ready yet: that is the one state where
+       a match needs starting. A Finished one was rated when it finished, and
+       sending it to a server again lets a second series_end rate it again
+       (docs/RATING.md, "Applied exactly once"); Accepting and Voting have not had
+       their accept and map vote. Nothing here ever moves a match's status.
+
+       The same sequence as MatchmakerJanitor: take the match's Starting entry,
+       claim through ServerPool, hand over to MatchStarter. The entry is what
+       stops the janitor starting the same match alongside us; ServerReadyAt,
+       which MatchStarter sets, is what stops it afterwards.
+
+       The trade-off: the janitor picks up every waiting match within seconds, so
+       this mostly answers "already being started". It is still useful for
+       pointing a stuck match at a particular server, and it can no longer be
+       used to test a server with an old match id. */
     [HttpPost("{id:int}/start-match")]
     public async Task<IActionResult> StartMatch(int id, [FromBody] StartMatchRequest body, CancellationToken ct)
     {
@@ -200,44 +212,47 @@ public class AdminServersController(
         if (!server.IsEnabled) return Conflict("That server is disabled.");
         if (InMatch(server)) return Conflict("That server is already in a match.");
 
-        var match = await db.Matches.FirstOrDefaultAsync(m => m.Id == body.MatchId, ct);
-        if (match is null) return NotFound("No such match.");
-        if (match.Status == MatchStatus.Live) return Conflict("That match is already live.");
-
-        var rconPassword = secrets.TryDecrypt(server.RconPasswordEncrypted);
-        if (rconPassword is null) return Conflict("This server's RCON password cannot be read. Set it again.");
-
-        /* A fresh token for this match, stored hashed. It goes out in the RCON
-           command below, which is the only time it exists in plaintext here. */
-        var configToken = Secrets.New();
-        match.ConfigTokenHash = Secrets.Hash(configToken);
-        match.Status = MatchStatus.Pending;
-
-        // The server fetches the config over HTTP, so this address must be one it
-        // can actually reach: a public host or a tunnel, never localhost.
-        var configUrl = $"{PublicUrl()}/api/matches/{match.Id}/config";
-
-        server.Status = ServerStatus.Reserved;
-        server.CurrentMatchId = match.Id;
-        server.LeaseUntil = DateTimeOffset.UtcNow + ServerPool.ReserveLease;
-        // The match's own record of where it was sent, which is what authorises
-        // the result coming back (see Match.ServerId). ClaimAsync does the same.
-        match.ServerId = server.Id;
-        await db.SaveChangesAsync(ct);
-
-        var command = $"matchzy_loadmatch_url \"{configUrl}\" \"{MatchServerController.ConfigTokenHeader}\" \"{configToken}\"";
-        var reply = await rcon.RunAsync(server.Host, server.Port, rconPassword, command, ct);
-
-        if (reply is null)
+        // Taken before reading the match, as the janitor does, so the checks
+        // below cannot go stale while we start it.
+        if (!MatchmakerJanitor.Starting.TryAdd(body.MatchId, 0))
+            return Conflict("That match is being started right now.");
+        try
         {
-            // The server never got the command, so it must not be left claimed.
-            await pool.ReleaseAsync(server.Id, ct);
-            return StatusCode(StatusCodes.Status502BadGateway,
-                "Could not reach the server over RCON. Check the host, port and RCON password.");
-        }
+            var match = await db.Matches.FirstOrDefaultAsync(m => m.Id == body.MatchId, ct);
+            if (match is null) return NotFound("No such match.");
+            if (match.Status != MatchStatus.Pending) return Conflict(match.Status switch
+            {
+                MatchStatus.Live => "That match is already live.",
+                MatchStatus.Finished => "That match is finished. A finished match cannot be started again.",
+                MatchStatus.Cancelled => "That match was cancelled. It cannot be started again.",
+                _ => "That match is still being accepted or voted on. It starts by itself once a map is chosen.",
+            });
+            if (match.ServerReadyAt is not null) return Conflict("That match has already been started.");
 
-        log.LogInformation("Match {MatchId} sent to {Server}", match.Id, server.Name);
-        return Ok(new { server = View(server), match.Id, rcon = reply });
+            var claimed = await pool.ClaimAsync(server.Type, match.Id, server.Id, ct);
+            if (claimed is null)
+                return Conflict("That server is not free to claim: it must be idle and answering RCON.");
+
+            /* ClaimAsync hands a match back the server it already holds, ahead of
+               the one asked for: a start interrupted earlier left it reserved.
+               Starting there is the janitor's job, and it will on its next pass. */
+            if (claimed.Id != server.Id)
+                return Conflict($"That match already holds {claimed.Name}. It will be started there.");
+
+            if (!await starter.StartAsync(claimed, match, ct))
+            {
+                // The server never took it, so it must not stay claimed.
+                await pool.ReleaseAsync(claimed.Id, ct);
+                return StatusCode(StatusCodes.Status502BadGateway,
+                    "The server did not take the match. The backend log says why.");
+            }
+
+            return Ok(new { server = View(claimed), match.Id });
+        }
+        finally
+        {
+            MatchmakerJanitor.Starting.TryRemove(body.MatchId, out _);
+        }
     }
 
     // Reserved or hosting: something is depending on this server right now.
@@ -254,13 +269,6 @@ public class AdminServersController(
         s.Id, s.Name, s.Region, s.Type.ToString(), s.Host, s.Port,
         s.Status.ToString(), s.CurrentMatchId, s.LastSeenAt,
         s.IsEnabled, s.RconPasswordEncrypted.Length > 0, s.GamePassword is not null, s.CreatedAt);
-
-    /* Where a CS2 server should reach this API. Not the same as Steam:PublicUrl:
-       during development the backend is on a laptop and the game server is not,
-       so this is usually a tunnel address. */
-    private string PublicUrl() =>
-        (config["Api:PublicUrl"] ?? config["FLICKED_API_PUBLIC_URL"]
-         ?? config["Steam:PublicUrl"] ?? "http://localhost:5165").TrimEnd('/');
 
     private async Task<IActionResult?> Denied(CancellationToken ct)
     {

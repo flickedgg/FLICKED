@@ -67,8 +67,8 @@ export function ServersPanel() {
     act(() => deleteServer(server.id));
   };
 
-  /* Until the matchmaker exists, a match is started by hand: pick a server, name
-     a match, and the backend claims it and sends the RCON command. */
+  /* Points a waiting match at this server. The backend refuses anything else
+     (finished, cancelled, live, already being started) with a message, shown as is. */
   const start = (server: Server) => act(async () => {
     const id = Number(matchId);
     if (!id) throw new Error("Enter a match id.");
@@ -114,14 +114,15 @@ export function ServersPanel() {
         <div className="panel-1 mt-6 rounded-xl p-6">
           <p className="stat-k">Start a match on {starting.name}</p>
           <p className="mt-2 text-[13.5px] text-muted">
-            The backend claims the server and tells it, over RCON, where to fetch the match
-            config. Use one of the seeded match ids (48213, 48190, …) for a test.
+            For a match that is waiting for a server. The backend claims this one, as the
+            matchmaker would, and waits for it to load the map, which can take a minute.
+            Finished and cancelled matches cannot be started again.
           </p>
           <div className="mt-4 flex flex-wrap gap-3">
             <input
               value={matchId}
               onChange={e => setMatchId(e.target.value)}
-              placeholder="48213"
+              placeholder="Match id"
               inputMode="numeric"
               className="w-40 rounded-md border border-white/10 bg-black/20 px-3 py-2 text-[14px] text-foreground outline-none focus:border-primary/60"
             />

@@ -28,8 +28,8 @@ public class MatchServerController(
     ILogger<MatchServerController> log) : ControllerBase
 {
     /* Where a CS2 server should reach this API: a public address it can resolve,
-       which in development is a tunnel rather than localhost. Same setting the
-       start-match command uses when it points a server at its config. */
+       which in development is a tunnel rather than localhost. Same setting
+       MatchStarter uses when it points a server at its config. */
     private string PublicUrl() =>
         (config["Api:PublicUrl"] ?? config["FLICKED_API_PUBLIC_URL"]
          ?? config["Steam:PublicUrl"] ?? "http://localhost:5165").TrimEnd('/');
