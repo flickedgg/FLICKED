@@ -62,6 +62,8 @@ public class MatchmakerJanitor(IServiceScopeFactory scopes, ILogger<MatchmakerJa
 
        Public because the dashboard's Start match button takes the same entry,
        so an admin and the matchmaker can never be starting one match at once.
+       Matchmaker takes it too before cancelling a stranded match, so a match is
+       never cancelled while it is halfway onto a server.
        In-process only, which is fine while the backend is one process. */
     public static readonly ConcurrentDictionary<int, byte> Starting = new();
 
@@ -119,7 +121,8 @@ public class MatchmakerJanitor(IServiceScopeFactory scopes, ILogger<MatchmakerJa
                 /* Nothing free. The match stays Pending and is tried again on the
                    next pass: servers free up constantly, and cancelling ten
                    people's match because one was busy for two seconds would be a
-                   miserable way to run a queue. */
+                   miserable way to run a queue. Not forever, though: past
+                   Matchmaker.ServerWindow it is cancelled and everyone requeued. */
                 log.LogWarning("Match {MatchId} is waiting for a free server", match.Id);
                 return;
             }

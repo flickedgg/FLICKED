@@ -193,6 +193,10 @@ the party up.
 **A decliner counts as not having accepted**, even if they accepted first, so
 their party is dropped too. They have just said they do not want a match.
 
+The same code requeues everyone when a match is cancelled for want of a server,
+since all of them accepted. The other cancellations requeue nobody; see
+[ARCHITECTURE.md](./ARCHITECTURE.md#5-two-state-machines).
+
 ---
 
 ## Lifecycle

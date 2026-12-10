@@ -20,6 +20,13 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
     /// How long the map vote lasts once everyone has accepted.
     public static readonly TimeSpan VoteWindow = TimeSpan.FromSeconds(15);
 
+    /* How long a match with a map waits for a server before it is given up on
+       and everyone goes back to the queue. Servers free up all the time, so a
+       busy moment is worth waiting out; a pool with nothing free for two minutes
+       is not going to produce one, and ten people should not sit on a connecting
+       screen until it does. */
+    public static readonly TimeSpan ServerWindow = TimeSpan.FromMinutes(2);
+
     /// Maps that can be voted for. The launcher shows the same seven.
     public static readonly string[] MapPool =
         ["de_mirage", "de_inferno", "de_nuke", "de_ancient", "de_anubis", "de_dust2", "de_train"];
@@ -342,20 +349,46 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
        the players who did accept go back to the front of the queue, because they
        did nothing wrong and should not lose their place.
 
+       The other three are a match that cannot finish on its own, and each is
+       cancelled at its deadline rather than left to hold ten people out of the
+       queue forever:
+
+         Pending with no server ready after ServerWindow: the pool had nothing.
+         Everyone accepted and voted, so everyone goes back.
+
+         Pending with a server ready for a whole ServerPool.ReserveLease, and
+         nobody went live: the same lease that already gave the server back.
+         Nobody is requeued, because ten people who never connected are most
+         likely away, and a match offered to them would only time out again.
+
+         Live for a whole ServerPool.MatchLease with no result: MatchZy does not
+         retry, so a lost series_end is enough. Nobody is rated, because there is
+         nothing to rate on.
+
+       PlayedAt is the phase clock throughout: it is reset on entering Voting,
+       Pending and Live, which is also what the launcher counts up from.
+
        Read without tracking and moved with conditional updates, so nothing here
        writes back a copy that went stale while it was being looked at. A decline
-       landing in between wins or loses cleanly in the database; it is never
-       overwritten. */
+       or a late series_end landing in between wins or loses cleanly in the
+       database; it is never overwritten. */
     public async Task<(int cancelled, int started)> AdvancePhasesAsync(CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
+        var noServer = now - ServerWindow;
+        var unconnected = now - ServerPool.ReserveLease;
+        var unreported = now - ServerPool.MatchLease;
         var cancelled = 0;
         var started = 0;
 
         var due = await db.Matches
             .AsNoTracking()
             .Include(m => m.Players)
-            .Where(m => m.Status == MatchStatus.Accepting || m.Status == MatchStatus.Voting)
+            .Where(m => m.Status == MatchStatus.Accepting
+                     || m.Status == MatchStatus.Voting
+                     || (m.Status == MatchStatus.Pending && m.ServerReadyAt == null && m.PlayedAt < noServer)
+                     || (m.Status == MatchStatus.Pending && m.ServerReadyAt < unconnected)
+                     || (m.Status == MatchStatus.Live && m.PlayedAt < unreported))
             .ToListAsync(ct);
 
         foreach (var match in due)
@@ -383,11 +416,16 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
                     var map = WinningMap(match);
                     if (await MoveAsync(match.Id, MatchStatus.Voting,
                             s => s.SetProperty(m => m.Status, MatchStatus.Pending)   // ready for a server
-                                  .SetProperty(m => m.Map, map), ct))
+                                  .SetProperty(m => m.Map, map)
+                                  .SetProperty(m => m.PlayedAt, now), ct))
                     {
                         started++;
                         log.LogInformation("Match {MatchId}: {Map} won the vote", match.Id, map);
                     }
+                    break;
+
+                case MatchStatus.Pending or MatchStatus.Live:
+                    if (await CancelStrandedAsync(match, ct)) cancelled++;
                     break;
             }
         }
@@ -408,6 +446,46 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
     public Task<bool> DeclineAsync(int matchId, int playerId, CancellationToken ct = default) =>
         CancelAsync(matchId, m => m.Status == MatchStatus.Accepting, requeue: true, declinedBy: playerId, ct);
 
+    /* One of the three deadlines in AdvancePhasesAsync has passed for this match.
+
+       The condition each cancel is gated on is the one that found it, so a match
+       that moved on since it was read (a server became ready, a result arrived)
+       is left alone.
+
+       The match's Starting entry is taken first, the same one the janitor and the
+       dashboard's Start match button take, so neither can be halfway through
+       sending this match to a server while it is cancelled underneath them. One
+       that is being started right now is passed over; that attempt decides, and
+       the next pass looks again. */
+    private async Task<bool> CancelStrandedAsync(Match match, CancellationToken ct)
+    {
+        if (!MatchmakerJanitor.Starting.TryAdd(match.Id, 0)) return false;
+        try
+        {
+            (Expression<Func<Match, bool>> Still, bool Requeue, string Why) stranded = match switch
+            {
+                { Status: MatchStatus.Pending, ServerReadyAt: null } => (
+                    m => m.Status == MatchStatus.Pending && m.ServerReadyAt == null,
+                    true, "no server was free"),
+                { Status: MatchStatus.Pending } => (
+                    m => m.Status == MatchStatus.Pending && m.ServerReadyAt != null,
+                    false, "nobody went live"),
+                _ => (
+                    m => m.Status == MatchStatus.Live,
+                    false, "no result arrived"),
+            };
+
+            if (!await CancelAsync(match.Id, stranded.Still, stranded.Requeue, ct: ct)) return false;
+
+            log.LogWarning("Match {MatchId} cancelled: {Why}", match.Id, stranded.Why);
+            return true;
+        }
+        finally
+        {
+            MatchmakerJanitor.Starting.TryRemove(match.Id, out _);
+        }
+    }
+
     /// Applies `move` only if the match is still `from`. True if it did.
     private async Task<bool> MoveAsync(int matchId, MatchStatus from,
                                        Action<UpdateSettersBuilder<Match>> move, CancellationToken ct) =>
@@ -418,9 +496,16 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
     /* Cancel a match, if `still` holds for it, and say whether this call did.
 
        The same claim on a row as MatchResults.FinishAsync: one conditional UPDATE
-       decides, so a decline and the timeout cannot both act on one match. The
-       loser changes nothing at all, the queue included, which is what stops a
-       party being put back twice. */
+       decides, so a decline and the timeout cannot both act on one match, and a
+       cancel never lands on a match a result has already finished. The loser
+       changes nothing at all, the queue included, which is what stops a party
+       being put back twice.
+
+       The server and the queue change in the same transaction as the status, so
+       a match is never cancelled with its server still held or its players lost.
+       The server is released by what it holds rather than through
+       ServerPool.ReleaseAsync, which goes by server id: a server that was already
+       let go may by now be running somebody else's match. */
     private async Task<bool> CancelAsync(int matchId, Expression<Func<Match, bool>> still, bool requeue,
                                          int? declinedBy = null, CancellationToken ct = default)
     {
@@ -436,6 +521,13 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
             await tx.RollbackAsync(ct);
             return false;
         }
+
+        await db.Servers
+            .Where(s => s.CurrentMatchId == matchId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, ServerStatus.Idle)
+                .SetProperty(x => x.CurrentMatchId, (int?)null)
+                .SetProperty(x => x.LeaseUntil, (DateTimeOffset?)null), ct);
 
         if (requeue) await RequeueAsync(matchId, declinedBy, ct);
 

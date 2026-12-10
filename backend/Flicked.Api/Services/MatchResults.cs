@@ -41,6 +41,13 @@ public class MatchResults(FlickedDbContext db, ILogger<MatchResults> log)
              WHERE "Id" = {match.Id} AND "Status" <> 'Finished'
             """, ct);
 
+        /* Cancelled is deliberately not excluded. A Live match is cancelled when
+           its lease runs out with nothing heard (Matchmaker.AdvancePhasesAsync),
+           which is a guess that the result was lost; a real score arriving after
+           that proves the guess wrong, and the game was played, so it counts. The
+           cancel is conditional on the match still being Live, so the reverse
+           order cannot undo a result either. */
+
         if (claimed == 0)
         {
             await tx.RollbackAsync(ct);
