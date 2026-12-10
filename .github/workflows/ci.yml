@@ -1,0 +1,85 @@
+# The checks CONTRIBUTING.md asks of every pull request, run by a machine so that
+# "it built on my laptop" stops being the only evidence.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    # The tests need a real Postgres (FOR UPDATE SKIP LOCKED, unique-index races),
+    # so this is the docker-compose database with the same credentials PoolFixture
+    # expects. The fixture creates and migrates flicked_test by itself.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: flicked
+          POSTGRES_PASSWORD: flicked_dev
+          POSTGRES_DB: flicked
+        ports:
+          - 5432:5432
+        # without this the tests can start before Postgres accepts connections
+        options: >-
+          --health-cmd "pg_isready -U flicked -d flicked"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.x
+      - run: dotnet test backend
+
+  launcher:
+    # Windows, not Ubuntu: the launcher is built and shipped on Windows (see
+    # docs/DEPLOY.md), so this checks the code paths players actually run, such as
+    # keyring's windows-native backend, and needs no list of WebKitGTK/D-Bus
+    # packages to keep in step with Tauri. It is slower; that is the trade.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: launcher/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri
+      - run: cargo check --locked
+        working-directory: launcher/src-tauri
+
+  web:
+    runs-on: ubuntu-latest
+    strategy:
+      # one app failing should not hide whether the other one builds
+      fail-fast: false
+      matrix:
+        app: [dashboard, website]
+    defaults:
+      run:
+        working-directory: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.app }}/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx next build
