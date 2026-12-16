@@ -2,6 +2,7 @@ using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Flicked.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Flicked.Api.Controllers;
 
@@ -26,17 +27,31 @@ public class ServersController(
         var server = await auth.GetAsync(ct);
         if (server is null) return Unauthorized();
 
-        var wasOffline = server.Status == ServerStatus.Offline;
-        server.LastSeenAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
 
         /* A server that was written off comes back by itself. Only Offline is
            changed: a Reserved or Hosting server is mid-match, and a heartbeat is
-           not the thing that ends a match. */
-        if (wasOffline && server.IsEnabled) server.Status = ServerStatus.Idle;
+           not the thing that ends a match.
 
-        await db.SaveChangesAsync(ct);
+           Only if it is still Offline when written, not when read above: the
+           health check can bring it back and a match claim it in between, and
+           "Idle" landing on that claim would hand the server out twice. */
+        var cameBack = await db.Servers
+            .Where(s => s.Id == server.Id && s.Status == ServerStatus.Offline && s.IsEnabled)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, ServerStatus.Idle)
+                .SetProperty(x => x.LastSeenAt, now), ct) == 1;
 
-        if (wasOffline) log.LogInformation("Server {Name} is back", server.Name);
+        if (!cameBack)
+        {
+            await db.Servers.Where(s => s.Id == server.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastSeenAt, now), ct);
+        }
+
+        // the row as written, not as first read, so the reply below is the truth
+        await db.Entry(server).ReloadAsync(ct);
+
+        if (cameBack) log.LogInformation("Server {Name} is back", server.Name);
 
         /* The reply tells the server what we think it is doing. A server that
            restarted mid-match learns there is a match it should be running, and
