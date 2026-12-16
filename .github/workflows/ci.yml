@@ -18,7 +18,8 @@ jobs:
     # expects. The fixture creates and migrates flicked_test by itself.
     services:
       postgres:
-        image: postgres:18-alpine
+        # the official image via AWS's mirror: Docker Hub rate-limits shared runner IPs (429)
+        image: public.ecr.aws/docker/library/postgres:18-alpine
         env:
           POSTGRES_USER: flicked
           POSTGRES_PASSWORD: flicked_dev
