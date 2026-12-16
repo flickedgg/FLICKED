@@ -225,7 +225,7 @@ public class MatchServerController(
                 {
                     log.LogWarning("Match {MatchId} ended without a map_result; saved the series score only", matchId);
                 }
-                if (holder is not null) await pool.ReleaseAsync(holder.Id, ct);
+                if (holder is not null) await pool.ReleaseAsync(holder.Id, matchId, ct);
                 log.LogInformation("Match {MatchId} is over; {Server} released", matchId, holder?.Name ?? "no server");
                 break;
 

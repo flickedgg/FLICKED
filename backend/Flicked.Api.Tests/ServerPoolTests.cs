@@ -119,7 +119,7 @@ public class ServerPoolTests(PoolFixture fixture)
         var pool = fixture.NewPool(db);
 
         await pool.ClaimAsync(ServerType.Competitive, matchId: Match1);
-        await pool.ReleaseAsync(server.Id);
+        await pool.ReleaseAsync(server.Id, Match1);
 
         await using var check = fixture.NewContext();
         var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
@@ -130,6 +130,44 @@ public class ServerPoolTests(PoolFixture fixture)
         // and it can be claimed again
         await using var db2 = fixture.NewContext();
         Assert.NotNull(await fixture.NewPool(db2).ClaimAsync(ServerType.Competitive, matchId: Match2));
+    }
+
+    /* A release that arrives after the pool has moved on.
+
+       The lease on match 1 ran out, the sweep took the server back, and match 2
+       claimed it. Whoever was finishing with match 1 (a series_end, a start that
+       failed) still thinks it holds the server; releasing by server id alone
+       would put match 2's server back in the pool, ready to be handed out twice. */
+    [Fact]
+    public async Task A_late_release_leaves_the_next_match_its_server()
+    {
+        await fixture.ResetServersAsync();
+        var server = await fixture.AddServerAsync("moved-on");
+
+        // a context each, as the claim, the sweep and the next claim are in the app
+        await using (var db = fixture.NewContext())
+        {
+            Assert.NotNull(await fixture.NewPool(db).ClaimAsync(ServerType.Competitive, matchId: Match1));
+        }
+        await using (var sweep = fixture.NewContext())
+        {
+            await sweep.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.LeaseUntil, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1)));
+            Assert.Equal(1, (await fixture.NewPool(sweep).SweepAsync()).reclaimed);
+        }
+        await using (var db = fixture.NewContext())
+        {
+            Assert.NotNull(await fixture.NewPool(db).ClaimAsync(ServerType.Competitive, matchId: Match2));
+        }
+
+        await using var late = fixture.NewContext();
+        await fixture.NewPool(late).ReleaseAsync(server.Id, Match1);
+
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Reserved, after.Status);
+        Assert.Equal(Match2, after.CurrentMatchId);
+        Assert.NotNull(after.LeaseUntil);
     }
 
     /* A server crashes mid-match and nobody ever reports the result. Without the

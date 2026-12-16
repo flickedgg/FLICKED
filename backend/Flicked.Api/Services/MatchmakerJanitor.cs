@@ -130,7 +130,7 @@ public class MatchmakerJanitor(IServiceScopeFactory scopes, ILogger<MatchmakerJa
             if (!await starter.StartAsync(server, match, ct))
             {
                 // The server never got the command, so it must not stay claimed.
-                await pool.ReleaseAsync(server.Id, ct);
+                await pool.ReleaseAsync(server.Id, match.Id, ct);
                 log.LogWarning("Match {MatchId}: {Server} could not be reached; will try another",
                     match.Id, server.Name);
             }

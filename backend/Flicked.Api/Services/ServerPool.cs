@@ -134,18 +134,23 @@ public class ServerPool(FlickedDbContext db, Rcon rcon, ServerSecrets secrets, I
         await db.SaveChangesAsync(ct);
     }
 
-    /// Back into the pool. Safe to call twice: releasing a free server does nothing.
-    public async Task ReleaseAsync(int serverId, CancellationToken ct = default)
+    /* Back into the pool, if it is still holding `matchId`. Safe to call twice:
+       releasing a free server does nothing.
+
+       By match as well as by server, because the caller's view can be old. A lease
+       that ran out was swept and the server may since have been claimed for
+       another match; freeing it by id alone would hand that match's server out a
+       second time. Matchmaker.CancelAsync releases by match for the same reason. */
+    public async Task ReleaseAsync(int serverId, int matchId, CancellationToken ct = default)
     {
-        var server = await db.Servers.FirstOrDefaultAsync(s => s.Id == serverId, ct);
-        if (server is null) return;
+        var released = await db.Servers
+            .Where(s => s.Id == serverId && s.CurrentMatchId == matchId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Status, ServerStatus.Idle)
+                .SetProperty(x => x.CurrentMatchId, (int?)null)
+                .SetProperty(x => x.LeaseUntil, (DateTimeOffset?)null), ct);
 
-        server.Status = ServerStatus.Idle;
-        server.CurrentMatchId = null;
-        server.LeaseUntil = null;
-        await db.SaveChangesAsync(ct);
-
-        log.LogInformation("Server {Name} released", server.Name);
+        if (released == 1) log.LogInformation("Server {ServerId} released from match {MatchId}", serverId, matchId);
     }
 
     /* The safety net, run on a timer.

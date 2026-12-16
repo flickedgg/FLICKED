@@ -136,7 +136,7 @@ public class MatchReportsTests(PoolFixture fixture)
             var pool = fixture.NewPool(db);
             Assert.NotNull(await pool.ClaimAsync(ServerType.Competitive, match.Id));
             // what the sweep does to a match whose lease ran out
-            await pool.ReleaseAsync(host.Id);
+            await pool.ReleaseAsync(host.Id, match.Id);
         }
 
         await using (var db = fixture.NewContext())
@@ -167,13 +167,17 @@ public class MatchReportsTests(PoolFixture fixture)
         var next = await fixture.AddLiveMatchAsync(EvenTen());
         var host = await fixture.AddServerAsync("host", token: "host-token");
 
+        // a context each, as the claims and the sweep between them are in the app
         await using (var db = fixture.NewContext())
         {
             var pool = fixture.NewPool(db);
             Assert.NotNull(await pool.ClaimAsync(ServerType.Competitive, earlier.Id));
-            await pool.ReleaseAsync(host.Id);
+            await pool.ReleaseAsync(host.Id, earlier.Id);
+        }
+        await using (var db = fixture.NewContext())
+        {
             // the only server in the pool, so the next match gets the same one
-            Assert.NotNull(await pool.ClaimAsync(ServerType.Competitive, next.Id));
+            Assert.NotNull(await fixture.NewPool(db).ClaimAsync(ServerType.Competitive, next.Id));
         }
 
         await using (var db = fixture.NewContext())
