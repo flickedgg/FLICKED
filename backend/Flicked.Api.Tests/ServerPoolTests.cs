@@ -1,6 +1,11 @@
+using Flicked.Api.Controllers;
+using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Flicked.Api.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Flicked.Api.Tests;
 
@@ -119,7 +124,7 @@ public class ServerPoolTests(PoolFixture fixture)
         var pool = fixture.NewPool(db);
 
         await pool.ClaimAsync(ServerType.Competitive, matchId: Match1);
-        await pool.ReleaseAsync(server.Id);
+        await pool.ReleaseAsync(server.Id, Match1);
 
         await using var check = fixture.NewContext();
         var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
@@ -130,6 +135,44 @@ public class ServerPoolTests(PoolFixture fixture)
         // and it can be claimed again
         await using var db2 = fixture.NewContext();
         Assert.NotNull(await fixture.NewPool(db2).ClaimAsync(ServerType.Competitive, matchId: Match2));
+    }
+
+    /* A release that arrives after the pool has moved on.
+
+       The lease on match 1 ran out, the sweep took the server back, and match 2
+       claimed it. Whoever was finishing with match 1 (a series_end, a start that
+       failed) still thinks it holds the server; releasing by server id alone
+       would put match 2's server back in the pool, ready to be handed out twice. */
+    [Fact]
+    public async Task A_late_release_leaves_the_next_match_its_server()
+    {
+        await fixture.ResetServersAsync();
+        var server = await fixture.AddServerAsync("moved-on");
+
+        // a context each, as the claim, the sweep and the next claim are in the app
+        await using (var db = fixture.NewContext())
+        {
+            Assert.NotNull(await fixture.NewPool(db).ClaimAsync(ServerType.Competitive, matchId: Match1));
+        }
+        await using (var sweep = fixture.NewContext())
+        {
+            await sweep.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.LeaseUntil, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1)));
+            Assert.Equal(1, (await fixture.NewPool(sweep).SweepAsync()).reclaimed);
+        }
+        await using (var db = fixture.NewContext())
+        {
+            Assert.NotNull(await fixture.NewPool(db).ClaimAsync(ServerType.Competitive, matchId: Match2));
+        }
+
+        await using var late = fixture.NewContext();
+        await fixture.NewPool(late).ReleaseAsync(server.Id, Match1);
+
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Reserved, after.Status);
+        Assert.Equal(Match2, after.CurrentMatchId);
+        Assert.NotNull(after.LeaseUntil);
     }
 
     /* A server crashes mid-match and nobody ever reports the result. Without the
@@ -309,6 +352,75 @@ public class ServerPoolTests(PoolFixture fixture)
 
         await using var check = fixture.NewContext();
         Assert.Equal(ServerStatus.Offline, (await check.Servers.SingleAsync(s => s.Id == server.Id)).Status);
+    }
+
+    [Fact]
+    public async Task A_heartbeat_brings_an_offline_server_back()
+    {
+        await fixture.ResetServersAsync();
+        var server = await fixture.AddServerAsync("back", ServerStatus.Offline,
+                                                  lastSeen: DateTimeOffset.UtcNow - TimeSpan.FromHours(1),
+                                                  token: "back-token");
+
+        await using var db = fixture.NewContext();
+        var answer = await HeartbeatAsync(db, "back-token");
+
+        var body = Assert.IsType<ServersController.HeartbeatResponse>(Assert.IsType<OkObjectResult>(answer).Value);
+        Assert.Equal("Idle", body.Status);
+        Assert.Null(body.MatchId);
+
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Idle, after.Status);
+        Assert.True(after.LastSeenAt > DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1));
+    }
+
+    /* The heartbeat read the server Offline, and before it wrote, the health
+       check found it answering and a match claimed it. Writing "Idle" on the
+       strength of that read would leave a reserved server claimable a second time.
+
+       Deterministic the same way as the sweep's race: the claim is held
+       uncommitted, so the heartbeat reads Offline and its write queues behind the
+       claim's lock; only once Postgres shows it waiting does the claim commit. */
+    [Fact]
+    public async Task A_heartbeat_cannot_undo_a_claim()
+    {
+        await fixture.ResetServersAsync();
+        var server = await fixture.AddServerAsync("racing", ServerStatus.Offline, token: "racing-token");
+
+        await using var claim = fixture.NewContext();
+        await using var tx = await claim.Database.BeginTransactionAsync();
+        await claim.Servers.Where(s => s.Id == server.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.Status, ServerStatus.Reserved)
+            .SetProperty(x => x.CurrentMatchId, Match1)
+            .SetProperty(x => x.LeaseUntil, DateTimeOffset.UtcNow + ServerPool.ReserveLease));
+
+        await using var db = fixture.NewContext();
+        var heartbeat = HeartbeatAsync(db, "racing-token");
+        await WaitForALockWaitAsync();
+        await tx.CommitAsync();
+        var answer = await heartbeat;
+
+        // and it tells the server what it is actually doing now
+        var body = Assert.IsType<ServersController.HeartbeatResponse>(Assert.IsType<OkObjectResult>(answer).Value);
+        Assert.Equal("Reserved", body.Status);
+        Assert.Equal(Match1, body.MatchId);
+
+        await using var check = fixture.NewContext();
+        var after = await check.Servers.SingleAsync(s => s.Id == server.Id);
+        Assert.Equal(ServerStatus.Reserved, after.Status);
+        Assert.Equal(Match1, after.CurrentMatchId);
+        Assert.True(after.LastSeenAt > DateTimeOffset.UtcNow - TimeSpan.FromMinutes(1));
+    }
+
+    /// POST /api/servers/heartbeat, called as the holder of `token`.
+    private static async Task<IActionResult> HeartbeatAsync(FlickedDbContext db, string token)
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Headers[ServerAuth.Header] = token;
+        var controller = new ServersController(db, new ServerAuth(db, new HttpContextAccessor { HttpContext = http }),
+                                               NullLogger<ServersController>.Instance);
+        return await controller.Heartbeat(CancellationToken.None);
     }
 
     /// A server whose RCON is the fake on `port`, so the health check really pings it.

@@ -81,7 +81,7 @@ graph TB
     end
 
     subgraph loops["Background loops"]
-        poolJanitor["PoolJanitor · 30s<br/>expire leases, check servers"]
+        poolJanitor["PoolJanitor · 30s<br/>expire leases, check servers,<br/>hourly: delete dead sign-ins"]
         mmJanitor["MatchmakerJanitor · 2s<br/>form, advance, start,<br/>sweep expired invites"]
     end
 
@@ -457,10 +457,16 @@ revoked session or a removed admin flag takes effect immediately.
 |---|---|---|
 | `MatchmakerJanitor` | 2s | form matches, advance accept/vote phases, cancel stranded matches, start ready matches |
 | `PoolJanitor` | 30s | reclaim expired leases, check each server over RCON |
+| `PoolJanitor`, sign-ins | 1h | delete sessions revoked or expired, and login codes used or expired, more than a day ago (`SignInSweep`) |
 
 Both open a fresh DI scope per pass (a `BackgroundService` is a singleton and
 must never hold a `DbContext`) and swallow exceptions, because one bad pass must
 not end the loop for the life of the process.
+
+The sign-in sweep only deletes rows that can no longer sign anybody in: a session
+with `RevokedAt` set or an `ExpiresAt` in the past is refused by `CurrentPlayer`,
+and a code that is used or expired is refused by `/auth/exchange`. The day of
+grace keeps a sign-in that just failed around long enough to ask why.
 
 ---
 

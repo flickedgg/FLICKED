@@ -242,7 +242,7 @@ public class AdminServersController(
             if (!await starter.StartAsync(claimed, match, ct))
             {
                 // The server never took it, so it must not stay claimed.
-                await pool.ReleaseAsync(claimed.Id, ct);
+                await pool.ReleaseAsync(claimed.Id, match.Id, ct);
                 return StatusCode(StatusCodes.Status502BadGateway,
                     "The server did not take the match. The backend log says why.");
             }

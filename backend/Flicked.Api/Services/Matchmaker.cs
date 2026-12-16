@@ -550,9 +550,9 @@ public class Matchmaker(FlickedDbContext db, ILogger<Matchmaker> log)
 
        The server and the queue change in the same transaction as the status, so
        a match is never cancelled with its server still held or its players lost.
-       The server is released by what it holds rather than through
-       ServerPool.ReleaseAsync, which goes by server id: a server that was already
-       let go may by now be running somebody else's match. */
+       The server is released by what it holds, as ServerPool.ReleaseAsync does,
+       because a server that was already let go may by now be running somebody
+       else's match; here no server id is known, so it is found by the match. */
     private async Task<bool> CancelAsync(int matchId, Expression<Func<Match, bool>> still, bool requeue,
                                          int? declinedBy = null, CancellationToken ct = default)
     {
