@@ -88,8 +88,8 @@ and an `.msi`, the same app either way. Send your friends whichever you prefer.
 Leaving `FLICKED_API` unset builds against `http://localhost:5165`, which is what
 you want while developing.
 
-> **Check the build before handing it out.** One variable feeds both the Rust
-> side and the webview so they cannot disagree, but confirming costs nothing:
+> **Check the build before handing it out.** Only the Rust side reads the
+> address (the webview reaches the API through it), but confirming costs nothing:
 >
 > ```
 > findstr /C:"<vps-address>" launcher\src-tauri\target\release\launcher.exe

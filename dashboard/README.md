@@ -1,36 +1,35 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FLICKED dashboard
 
-## Getting Started
+The admin side of FLICKED: the server pool (add, edit and remove CS2 servers,
+cancel a running match) and the news feed the launcher shows. Next.js, signed
+in with Steam through the backend, and only open to the SteamID64s listed in the
+API's `FLICKED_ADMIN_STEAM_IDS`.
 
-First, run the development server:
+## Running it
+
+Start the API first (see the root [README](../README.md)), then:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev          # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The API expects the dashboard on `http://localhost:3000` by default (for CORS
+and the sign-in redirect); set `Dashboard:Url` on the API if you run it
+elsewhere.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Variable | Default | What it is |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | `http://localhost:5165` | Where the API lives. Baked into the build, so set it **before** `next build`, not when starting the server. |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`npm run lint` checks the code; `npx next build` produces a standalone server
+in `.next/standalone` that runs with Node alone.
 
-## Learn More
+## Read next
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- [docs/ARCHITECTURE.md §9](../docs/ARCHITECTURE.md#9-inside-the-dashboard): how
+  the admin gate works, and the two cookie gotchas that cost time here.
+- [docs/DEPLOY.md](../docs/DEPLOY.md#the-dashboard): building and hosting it. It
+  has to run on the same host as the API, because its session cookie is
+  `SameSite=Lax`.
+- [docs/DESIGN.md](../docs/DESIGN.md): the design system it follows.

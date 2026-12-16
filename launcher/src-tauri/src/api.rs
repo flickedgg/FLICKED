@@ -1,8 +1,10 @@
-//! Calls that need the session token.
+//! Every call the launcher makes to the API.
 //!
-//! Public endpoints (news, leaderboard) are fetched straight from the webview in
-//! src/lib/api.ts. Anything tied to *you* goes through here instead, because the
-//! token lives in the OS keychain and is never handed to JavaScript.
+//! The webview never calls the API itself (its CSP `connect-src` allows only IPC):
+//! it invokes a command here. Calls tied to *you* carry the session token, which
+//! lives in the OS keychain and is never handed to JavaScript; the public ones
+//! (news, leaderboard) come through here too, so there is one way to reach the
+//! backend instead of two that fail differently.
 //!
 //! Each endpoint gets its own command rather than one general "call this path"
 //! command. A general one would let any script in the webview borrow the token for

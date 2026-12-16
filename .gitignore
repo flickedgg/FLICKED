@@ -2,3 +2,6 @@
 **/.env
 # Claude Code agent worktrees
 .claude/worktrees/
+# Visual Studio caches: unanchored, because VS drops one next to whichever
+# solution or project you open, not only at backend/
+.vs/

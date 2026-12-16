@@ -10,23 +10,32 @@ npm install
 npm run tauri dev
 ```
 
+The API address is compiled into the Rust side from `FLICKED_API` (default
+`http://localhost:5165`); see [docs/DEPLOY.md](../docs/DEPLOY.md#the-launcher)
+for a release build.
+
 ## Layout
 
 ```
 src/
-  main.tsx            entry: fonts, global styles
-  App.tsx             shell: title bar, sidebar, view switch, match-found dialog
-  styles.css          all styles; tokens match website/app/globals.css
-  components/         TitleBar, Sidebar, StatusBar, MatchFlow, PartyCards, FriendsPanel, AccountCard, Icon, Elapsed
-  hooks/useQueue.ts   matchmaking state (idle → searching → found → vote → connecting)
-  hooks/useParty.ts   party state: members, pending invites, kick, disband
-  lib/                openExternal (links open in the browser), motion (animation preference), prefs
-  views/              Play (eager), Matches / Leaderboard / News / Settings (lazy-loaded)
-  data/demo.ts        demo data until the backend exists
-src-tauri/            Rust side, window config, capabilities
-  app-icon.png        1024² source the icon set is generated from (see below)
-  icons/              generated; do not edit by hand
-  src/presence.rs     Discord Rich Presence (hooks/usePresence.ts decides what it shows)
+  main.tsx              entry: fonts, global styles
+  App.tsx               shell: title bar, sidebar, view switch, match-found dialog
+  styles.css            all styles; tokens match website/app/globals.css
+  components/           TitleBar, Sidebar, StatusBar, MatchFlow, PartyCards, FriendsPanel, AccountCard, Icon, Elapsed
+  hooks/useSession.ts   the signed-in account, checked once on start-up
+  hooks/useSocial.ts    friends, requests, player search, party and invites (one poll)
+  hooks/useQueue.ts     matchmaking state (idle → searching → found → vote → connecting)
+  hooks/useParty.ts     the party as Play draws it: members, pending invites, invite, kick, leave
+  hooks/usePresence.ts  decides what Discord Rich Presence shows
+  lib/                  invoke wrappers (api, session, queue, friends, social), maps, motion, prefs, time, openExternal
+  views/                Play (eager), Matches / Leaderboard / News / Settings (lazy-loaded)
+  data/demo.ts          shared types and fixed tables: modes, map pool, map codes (the name is historical)
+src-tauri/              Rust side, window config, capabilities
+  app-icon.png          1024² source the icon set is generated from (see below)
+  icons/                generated; do not edit by hand
+  src/auth.rs           Steam sign-in; the session token lives in the OS keychain
+  src/api.rs            every API call; the webview only ever invokes these commands
+  src/presence.rs       Discord Rich Presence
 ```
 
 ## Icon
