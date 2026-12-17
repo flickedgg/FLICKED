@@ -352,6 +352,9 @@ img{ display:block; }
   transition:color .2s, border-color .2s;
 }
 .text-btn{ border-color:transparent; }
+/* selectable, so a code the clipboard refused can still be copied by hand */
+.party-code{ color:var(--foreground); letter-spacing:.14em; user-select:text; cursor:text; }
+.party-code-error{ font-size:11px; color:#ff8a7a; }
 .code:hover,.text-btn:hover{ color:var(--foreground); border-color:var(--line-strong); }
 
 /* card height follows the window so the lineup fills the column without stretching thin;

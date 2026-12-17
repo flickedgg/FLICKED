@@ -18,7 +18,11 @@ public class Social(FlickedDbContext db)
     /// Somebody in a party, or holding a seat in it while they think about it.
     public record PartySeat(int PlayerId, string Name, string? AvatarUrl, int Rating, string Division);
 
-    public record PartyView(int Id, int LeaderId, List<PartySeat> Members, List<PartySeat> Invited);
+    /* Code is the party code, and only the leader is shown it: letting people
+       in is the leader's call, the same as inviting, so the code is theirs to
+       hand out. Everyone else gets null. */
+    public record PartyView(int Id, int LeaderId, List<PartySeat> Members, List<PartySeat> Invited,
+                            string? Code);
 
     /// An invite waiting for you, and who asked.
     public record InviteView(int PartyId, int FromPlayerId, string FromName, string? FromAvatarUrl,
@@ -47,6 +51,7 @@ public class Social(FlickedDbContext db)
                 m.PartyId,
                 m.PlayerId,
                 m.Party!.LeaderId,
+                m.Party.Code,
                 m.Player!.Name,
                 m.Player.AvatarUrl,
                 m.Player.Rating,
@@ -90,7 +95,8 @@ public class Social(FlickedDbContext db)
                 members[0].LeaderId,
                 members.Select(m => new PartySeat(m.PlayerId, m.Name, m.AvatarUrl, m.Rating,
                                                   Divisions.For(m.Rating))).ToList(),
-                waitingFor);
+                waitingFor,
+                members[0].LeaderId == playerId ? members[0].Code : null);
 
         var waiting = invites
             .Where(i => i.ToPlayerId == playerId)

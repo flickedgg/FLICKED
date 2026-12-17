@@ -276,6 +276,37 @@ pub async fn party_remove_member(player_id: i64) -> Result<Option<Value>, String
     send(Method::DELETE, id_url("/api/party/members/", player_id, "")?).await
 }
 
+/// The party code, made if there is none yet. Leader only; a solo player gets a
+/// party of one to hold it.
+#[tauri::command]
+pub async fn party_code() -> Result<Option<Value>, String> {
+    send(Method::POST, url("/api/party/code")?).await
+}
+
+/// A new party code. The old one stops working.
+#[tauri::command]
+pub async fn party_regenerate_code() -> Result<Option<Value>, String> {
+    send(Method::POST, url("/api/party/code/regenerate")?).await
+}
+
+/* Join whoever's party has this code.
+
+   The code is typed by a person and goes into a URL path, so it is held to the
+   server's own alphabet first: six characters, no 0/O/1/I/L. That keeps a slash
+   or a stray `..` out of the path, and turns a typo into an answer without a
+   round trip. Lowercase is fine; codes are read aloud. */
+#[tauri::command]
+pub async fn party_join_code(code: String) -> Result<Option<Value>, String> {
+    const ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+    let code = code.trim().to_ascii_uppercase();
+    if code.len() != 6 || !code.chars().all(|c| ALPHABET.contains(c)) {
+        return Err("That is not a party code.".into());
+    }
+
+    send(Method::POST, url(&format!("/api/party/join/{code}"))?).await
+}
+
 /* Matchmaking.
 
    Every one of these is about the signed-in player, so they go through here

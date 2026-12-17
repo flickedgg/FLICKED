@@ -50,6 +50,7 @@ erDiagram
 | `Id` | int | |
 | `LeaderId` | int → Player | only the leader queues and invites |
 | `CreatedAt` | timestamptz | for sweeping abandoned parties |
+| `Code` | varchar(6), nullable, **unique where set** | the party code, once the leader has asked for one |
 
 ### PartyMember
 
@@ -206,7 +207,7 @@ since all of them accepted. The other cancellations requeue nobody; see
 ```mermaid
 stateDiagram-v2
     [*] --> Solo: signed in
-    Solo --> InParty: accepted an invite / invited someone
+    Solo --> InParty: accepted an invite / joined with a code / invited someone
     InParty --> Solo: left, kicked, or disbanded
     InParty --> Queued: leader queues
     Queued --> InParty: leader cancels
@@ -228,6 +229,10 @@ ask.
 **If the leader leaves, the longest-standing remaining member becomes leader.** An
 empty party is deleted.
 
+**A party code lives as long as the party**, or until the leader replaces it. It
+survives a change of leader, because it is still the same party; it goes when
+the party is deleted, and the moment the leader asks for a new one.
+
 **Invites expire after two minutes** and are swept by `MatchmakerJanitor`, which
 already runs every two seconds and already takes a scope. A stale invite is worse
 than no invite: it offers a party that may have disbanded, filled up, or already
@@ -244,6 +249,9 @@ POST   /api/party/invite/{playerId}    leader only; the invitee must be a friend
 POST   /api/party/invites/{partyId}/accept
 DELETE /api/party/invites/{partyId}    decline one sent to you, or cancel one you sent
 DELETE /api/party/members/{playerId}   leave (yourself) or kick (leader)
+POST   /api/party/code                 leader only; the party code, made if there is none → {code}
+POST   /api/party/code/regenerate      leader only; a new code, and the old one stops working
+POST   /api/party/join/{code}          join the party with that code; no friendship needed
 ```
 
 Rules worth stating because they are security, not manners:
@@ -259,6 +267,35 @@ Rules worth stating because they are security, not manners:
   buttons; that is a courtesy to the user, not a control.
 - **Pending invites are capped** (ten per party). An unbounded list is a way to
   make the poll expensive for everyone the invites were sent to.
+
+### Party codes
+
+An invite is the wrong shape when the person is on a Discord call with you but
+not on your friends list. A code is the other way in: six characters from an
+alphabet with nothing easily misread (no `0`/`O`, `1`/`I`/`L`), made with a
+cryptographic random generator, about 887 million possibilities.
+
+- **Only the leader gets, shows and replaces the code**, for the same reason only
+  the leader invites. A solo player asking for one becomes a party of one, the
+  same as sending an invite. `/api/social/state` carries the code to the leader
+  and to nobody else, and the ETag covers it, so a new code reaches the screen on
+  the next poll.
+- **Anyone signed in who has the code can join**, without being a friend. That is
+  the point of it, and it is why the leader can replace it at any time.
+- **Joining by code is accepting an invite nobody had to send.** The same code
+  path does both: you leave the party you were in, the party you join is taken
+  out of the queue, it must have a free seat, and joining your own party is
+  refused. Like accepting an invite, it does not look at matches: somebody can
+  join a party whose members are in a match, and simply is not in that match.
+- **Two people racing for the last seat get one seat between them.** Joining
+  locks the party row for the length of its transaction (milliseconds, not a
+  click), so the count of members cannot be read by two joins at once. Invites
+  share that path, so the same now holds for two accepts.
+- **Codes are case-insensitive** and unknown codes are a plain 404. Nothing in
+  the API is rate-limited yet, so guessing is bounded only by the size of the
+  code space; that is the thing to change if codes are ever guessed in earnest.
+- **Uniqueness is the index's job.** A new code is written, and if another party
+  already holds it the unique index refuses it and another is drawn.
 
 ---
 
@@ -344,11 +381,6 @@ can go wrong is a race or a constraint.
 
 ## Deliberately not in the first version
 
-- **Party codes.** The news post already promises them ("share your party code so
-  they can join directly"), and they are a small feature on top of this: a short
-  random code on `Party`, and an endpoint to join by it. They are left out
-  because invites need to work first, and codes are a second way in rather than
-  the first.
 - **Party chat.** A different problem with a different transport.
 - **Party leader transfer by choice.** Automatic transfer on leaving is enough.
 - **Cross-mode parties.** The party queues for one mode, chosen by the leader.

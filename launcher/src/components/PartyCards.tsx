@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { type Stats } from "../data/demo";
 import type { Account } from "../lib/session";
 import type { Party } from "../hooks/useParty";
@@ -46,6 +46,50 @@ function CornerX({ label, onClick }: { label: string; onClick: () => void }) {
     <button className="card-x" onClick={onClick} aria-label={label} title={label}>
       <Icon name="x" size={13} />
     </button>
+  );
+}
+
+/* The party code, for the leader only: the server sends it to nobody else.
+
+   Copying uses the webview's own clipboard API, which needs no Tauri plugin: the
+   app is served from a secure origin and the click is the user gesture it asks
+   for. If the webview refuses anyway, the code is selectable text, so it can
+   still be copied by hand. */
+function PartyCode({ party }: { party: Party }) {
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const run = (action: () => Promise<unknown>) => {
+    setError(null);
+    setCopied(false);
+    action().catch(e => setError(String(e)));
+  };
+
+  const copy = () => run(async () => {
+    if (!party.code) return;
+    try {
+      await navigator.clipboard.writeText(party.code);
+    } catch {
+      throw "Could not copy. Select the code instead.";
+    }
+    setCopied(true);
+  });
+
+  return (
+    <>
+      {error && <span className="party-code-error" role="alert">{error}</span>}
+      {party.code ? (
+        <>
+          <span className="stat-k">Party code</span>
+          <b className="code party-code">{party.code}</b>
+          <button className="text-btn" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+          <button className="text-btn" onClick={() => run(party.newCode)}
+                  title="Make a new code; the old one stops working">New code</button>
+        </>
+      ) : (
+        <button className="text-btn" onClick={() => run(party.getCode)}>Get party code</button>
+      )}
+    </>
   );
 }
 
@@ -117,6 +161,7 @@ export function PartyCards({ party, size, locked, onInvite, account }: {
         <span className="stat-k">Party · {1 + party.members.length}/{size}</span>
         {party.members.length > 0 && <span className="party-avg">Avg {avg.toLocaleString()}</span>}
         <span className="party-tools">
+          {account && party.leads && <PartyCode party={party} />}
           {party.taken > 1 && !locked && (
             <button className="text-btn" onClick={party.leave}>
               <Icon name="leave" size={14} />Leave party
