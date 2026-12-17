@@ -5,7 +5,7 @@ import {
 } from "../lib/friends";
 import {
   acceptPartyInvite, cancelPartyInvite, declinePartyInvite, fetchSocialState,
-  invitePlayer, removePartyMember,
+  getPartyCode, invitePlayer, joinPartyByCode, regeneratePartyCode, removePartyMember,
   type PartyInvite, type PartyView,
 } from "../lib/social";
 
@@ -152,6 +152,14 @@ export function useSocial() {
     }
   }, [reload, query]);
 
+  /* The party code actions throw instead of landing in the panel's error line:
+     the code sits on the party and the join box has a line of its own, so a
+     refusal is shown next to the thing that was pressed. */
+  const attempt = useCallback(async (run: () => Promise<unknown>) => {
+    await run();
+    await reload(true);
+  }, [reload]);
+
   /* Whether you lead is the server's answer, not an assumption: you can be in a
      party somebody else made, and every button below is checked there anyway. */
   const leads = party === null || party.leaderId === me;
@@ -171,6 +179,10 @@ export function useSocial() {
     cancelInvite: (id: number) => act(() =>
       party ? cancelPartyInvite(party.id, id) : Promise.resolve()),
     removeMember: (id: number) => act(() => removePartyMember(id)),
+
+    getCode: () => attempt(getPartyCode),
+    newCode: () => attempt(regeneratePartyCode),
+    joinWithCode: (code: string) => attempt(() => joinPartyByCode(code)),
 
     reload,
   };

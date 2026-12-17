@@ -23,6 +23,7 @@ export type PartyView = {
   leaderId: number;
   members: PartySeat[];
   invited: PartySeat[];   // seats held by invites nobody has answered yet
+  code: string | null;    // the party code; only the leader is sent it
 };
 
 /// An invite waiting for you, and who asked.
@@ -62,3 +63,10 @@ export const cancelPartyInvite = (partyId: number, playerId: number) =>
 /// Leaving, if it is you; removing somebody, if you lead the party.
 export const removePartyMember = (playerId: number) =>
   invoke<unknown>("party_remove_member", { playerId });
+
+/* Party codes. Getting one makes it if there is none (and makes you a party of
+   one if you are solo); the code itself then arrives on the poll, so nothing
+   here needs the reply. */
+export const getPartyCode = () => invoke<unknown>("party_code");
+export const regeneratePartyCode = () => invoke<unknown>("party_regenerate_code");
+export const joinPartyByCode = (code: string) => invoke<unknown>("party_join_code", { code });

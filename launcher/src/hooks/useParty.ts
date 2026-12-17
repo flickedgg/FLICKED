@@ -26,6 +26,7 @@ export function useParty(social: Social) {
     members,
     pending,
     leads,
+    code: party?.code ?? null,
 
     /// you, the members, and the seats held by invites nobody has answered yet
     taken: 1 + members.length + pending.length,
@@ -34,5 +35,7 @@ export function useParty(social: Social) {
     cancelInvite: social.cancelInvite,
     kick: social.removeMember,
     leave: () => social.removeMember(me),
+    getCode: social.getCode,
+    newCode: social.newCode,
   };
 }

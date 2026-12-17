@@ -1,4 +1,4 @@
-import { type Ref } from "react";
+import { type Ref, useState } from "react";
 import type { Social } from "../hooks/useSocial";
 import type { Friend, FriendRequest, SearchResult } from "../lib/friends";
 import type { PartyInvite } from "../lib/social";
@@ -144,6 +144,44 @@ function Rail({ friends, onExpand, inactive }: {
   );
 }
 
+/* Joining with a code somebody read out or pasted. Uppercased as it is typed
+   and stripped of anything that is not a letter or digit, so a code pasted with
+   a space or in lowercase still fits; whether it is a code at all is for the
+   launcher's Rust side and the server to say. */
+function JoinWithCode({ social }: { social: Social }) {
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+
+  const join = () => {
+    setError(null);
+    setJoining(true);
+    social.joinWithCode(code)
+      .then(() => setCode(""))
+      .catch(e => setError(String(e)))
+      .finally(() => setJoining(false));
+  };
+
+  return (
+    <>
+      <form className="friends-search" onSubmit={e => { e.preventDefault(); join(); }}>
+        <Icon name="users" size={14} />
+        <input
+          value={code}
+          onChange={e => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))}
+          placeholder="Join with a party code"
+          aria-label="Party code"
+          spellCheck={false}
+          autoComplete="off"
+          disabled={social.signedOut}
+        />
+        <button className="invite-btn" type="submit" disabled={code.length !== 6 || joining}>Join</button>
+      </form>
+      {error && <p className="friends-empty" role="alert">{error}</p>}
+    </>
+  );
+}
+
 export function FriendsPanel({ searchRef, collapsed, onToggle, social, seats }: {
   searchRef: Ref<HTMLInputElement>; collapsed: boolean; onToggle: () => void;
   social: Social;
@@ -200,6 +238,8 @@ export function FriendsPanel({ searchRef, collapsed, onToggle, social, seats }: 
             disabled={signedOut}
           />
         </label>
+
+        <JoinWithCode social={social} />
 
         <div className="friends-list">
           {error && <p className="friends-empty">{error}</p>}
