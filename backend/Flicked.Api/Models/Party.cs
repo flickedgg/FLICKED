@@ -20,6 +20,13 @@ public class Party
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /* The code anybody can join with, once the leader has asked for one; null
+       until then. Unique where set, and that index is what decides a collision,
+       the same way PartyMember's index decides who got the last seat in a party
+       of two invites. It stays with the party when the leader changes, and goes
+       when the party is deleted or the leader asks for a new one. */
+    public string? Code { get; set; }
+
     public List<PartyMember> Members { get; set; } = [];
 }
 

@@ -17,8 +17,8 @@ public class PartyTests(PoolFixture fixture)
     private static Parties NewParties(FlickedDbContext db) => new(db);
 
     /* Two friends invite the same person, and they answer both at the same
-       instant. One of the answers has to lose, and losing must leave them in one
-       party rather than in two or in none. */
+       instant. However the two answers are ordered, they must end in one party
+       rather than in two or in none. */
     [Fact]
     public async Task Accepting_two_invites_at_once_ends_in_one_party()
     {

@@ -112,7 +112,7 @@ public class SocialController(FlickedDbContext db, CurrentPlayer current, Social
         /* Not the expiry times: an invite refreshed by a second ask is the same
            invite on screen, and putting a clock in the ETag would answer 200
            with an identical body every time one ticked. */
-        text.Append('|').Append(party?.Id).Append(':').Append(party?.LeaderId);
+        text.Append('|').Append(party?.Id).Append(':').Append(party?.LeaderId).Append(':').Append(party?.Code);
         foreach (var m in party?.Members ?? []) text.Append(m.PlayerId).Append(':').Append(m.Rating).Append(';');
         text.Append('|');
         foreach (var seat in party?.Invited ?? []) text.Append(seat.PlayerId).Append(';');

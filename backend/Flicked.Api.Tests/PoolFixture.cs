@@ -274,7 +274,11 @@ public class PoolFixture : IAsyncLifetime
        Built through a container rather than with `new`, so a test that only
        wants to press Decline does not have to change whenever the controller
        needs another service. */
-    public async Task<QueueController> QueueAsAsync(FlickedDbContext db, Player player)
+    public Task<QueueController> QueueAsAsync(FlickedDbContext db, Player player) =>
+        AsAsync<QueueController>(db, player);
+
+    /// Any controller, signed in as `player`, the same way.
+    public async Task<T> AsAsync<T>(FlickedDbContext db, Player player) where T : ControllerBase
     {
         var token = Guid.NewGuid().ToString();
         db.Sessions.Add(new Session
@@ -296,9 +300,10 @@ public class PoolFixture : IAsyncLifetime
             .AddSingleton<CurrentPlayer>()
             .AddSingleton<Parties>()
             .AddSingleton<Matchmaker>()
+            .AddSingleton<Social>()
             .BuildServiceProvider();
 
-        var controller = ActivatorUtilities.CreateInstance<QueueController>(services);
+        var controller = ActivatorUtilities.CreateInstance<T>(services);
         controller.ControllerContext = new ControllerContext { HttpContext = http };
         return controller;
     }

@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
 using Flicked.Api.Data;
 using Flicked.Api.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Flicked.Api.Services;
 
@@ -25,6 +27,12 @@ public class Parties(FlickedDbContext db)
     /// The most members a party may hold: one team's worth of seats.
     public static int MaxMembers => Matchmaker.TeamSizeFor(ServerType.Competitive);
 
+    /* Party codes are read aloud on a call and typed from a screenshot, so the
+       alphabet leaves out everything that looks like something else: 0 and O,
+       1, I and L. Thirty-one characters, six of them: about 887 million codes. */
+    public const string CodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    public const int CodeLength = 6;
+
     /* Why something was refused. The service answers with one of these and the
        controller turns it into a status code and a sentence, so the rules are
        testable without a request and the wording lives with the endpoint. */
@@ -38,6 +46,8 @@ public class Parties(FlickedDbContext db)
         TooManyInvites,
         NoInvite,
         NotInParty,
+        NoSuchCode,
+        OwnParty,
     }
 
     /* A party a player is in, flat enough to check every rule against.
@@ -174,12 +184,7 @@ public class Parties(FlickedDbContext db)
         return Problem.None;
     }
 
-    /* Taking an invite up.
-
-       Everything that follows has to happen together or not at all: leaving the
-       party they are in, both parties losing their place in the queue, and the
-       membership row that can only exist once. A transaction is what makes the
-       failure case leave them exactly where they started. */
+    /// Taking an invite up. The joining itself is JoinAsync, shared with codes.
     public async Task<Problem> AcceptInviteAsync(int playerId, int partyId, CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
@@ -198,41 +203,67 @@ public class Parties(FlickedDbContext db)
             return Problem.None;
         }
 
-        /* Not serialised against another accept landing at the same moment, and
-           deliberately so: locking the party to answer it would be a lock held
-           across a friend's click. Two accepts racing can put one member over
-           the cap, and the queue refuses to take an oversized party, so the
-           worst case is a party that has to drop somebody before it can play. */
-        var size = await db.PartyMembers.CountAsync(m => m.PartyId == partyId, ct);
-        if (size >= MaxMembers) return Problem.PartyFull;
+        return await JoinAsync(playerId, mine, partyId, ct);
+    }
 
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        try
+    /* The leader's party code, made the first time it is asked for, or replaced
+       when `fresh` is set, which is how a leader stops a code that went further
+       than they meant it to: the old one stops working the moment this returns.
+
+       A solo player asking gets a party of one first, the same as a solo player
+       sending an invite, because a code has to belong to something.
+
+       The unique index decides collisions rather than a lookup beforehand; with
+       887 million codes a retry is rare enough that a handful of attempts is
+       plenty. Asking without `fresh` only fills a code in where there is none,
+       so two clicks racing get the same code rather than one each. */
+    public async Task<(Problem Problem, string? Code)> CodeAsync(int playerId, bool fresh = false,
+                                                                 CancellationToken ct = default)
+    {
+        var party = await EnsureForAsync(playerId, ct);
+        if (!party.IsLeader(playerId)) return (Problem.NotLeader, null);
+
+        for (var attempt = 1; ; attempt++)
         {
-            if (mine is not null) await LeaveAsync(mine, playerId, ct);
-
-            /* The party they are joining changes size and rating, so it stops
-               waiting: a queue entry that no longer describes its party is a
-               match formed on stale information. */
-            await DequeueAsync(partyId, ct);
-
-            db.PartyMembers.Add(new PartyMember { PartyId = partyId, PlayerId = playerId, JoinedAt = now });
-            db.PartyInvites.Remove(invite);
-
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return Problem.None;
+            var code = RandomNumberGenerator.GetString(CodeAlphabet, CodeLength);
+            try
+            {
+                await db.Parties
+                    .Where(p => p.Id == party.Id && (fresh || p.Code == null))
+                    .ExecuteUpdateAsync(set => set.SetProperty(p => p.Code, code), ct);
+                break;
+            }
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation && attempt < 5)
+            {
+                // somebody else's party already has it; draw again
+            }
         }
-        catch (DbUpdateException)
-        {
-            /* Two invites accepted in the same instant. The unique index on
-               PartyMember.PlayerId refused the second insert and the whole
-               transaction goes with it, so they are still in the party they were
-               in a moment ago rather than in two at once. */
-            await transaction.RollbackAsync(ct);
-            db.ChangeTracker.Clear();
-            return Problem.AlreadyIn;
-        }
+
+        var current = await db.Parties.Where(p => p.Id == party.Id).Select(p => p.Code).FirstOrDefaultAsync(ct);
+        return current is null ? (Problem.NotInParty, null) : (Problem.None, current);
+    }
+
+    /* Joining with a code: an invite anybody holding it can accept, friend or
+       not, which is the point of it - a Discord call, or somebody who is not on
+       your list yet. Everything after finding the party is the invite path.
+
+       shortcut: guessing is bounded only by the code space (31^6, about 887
+       million) because nothing in the API is rate-limited; add a rate limit on
+       this endpoint if codes are ever guessed in earnest. */
+    public async Task<Problem> JoinByCodeAsync(int playerId, string code, CancellationToken ct = default)
+    {
+        code = code.Trim().ToUpperInvariant();
+
+        // not even shaped like a code: no query needed to say so
+        if (code.Length != CodeLength || !code.All(CodeAlphabet.Contains)) return Problem.NoSuchCode;
+
+        var partyId = await db.Parties.Where(p => p.Code == code).Select(p => (int?)p.Id).FirstOrDefaultAsync(ct);
+        if (partyId is null) return Problem.NoSuchCode;
+
+        var mine = await OfAsync(playerId, ct);
+        if (mine is not null && mine.Id == partyId) return Problem.OwnParty;
+
+        return await JoinAsync(playerId, mine, partyId.Value, ct);
     }
 
     /* Declining an invite sent to you, or - as a leader - cancelling one your
@@ -274,6 +305,67 @@ public class Parties(FlickedDbContext db)
     /// Expired invites, swept by the janitor: one indexed delete, usually of nothing.
     public Task<int> SweepExpiredInvitesAsync(CancellationToken ct = default) =>
         db.PartyInvites.Where(i => i.ExpiresAt <= DateTimeOffset.UtcNow).ExecuteDeleteAsync(ct);
+
+    /* Moving a player into a party, by invite or by code.
+
+       Everything here has to happen together or not at all: leaving the party
+       they are in, both parties losing their place in the queue, and the
+       membership row that can only exist once. A transaction is what makes the
+       failure case leave them exactly where they started. */
+    private async Task<Problem> JoinAsync(int playerId, Snapshot? mine, int partyId, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            /* The last seat goes to one person. A code can be pasted by a whole
+               Discord call at once, so two joins racing for it is ordinary, and
+               counting without a lock lets both see four and both get in. The
+               rows are locked for this transaction only - milliseconds, not a
+               click - and in id order, so two players swapping parties cannot
+               each hold the lock the other is waiting for. NO KEY UPDATE rather
+               than UPDATE, so the leader sending an invite or queueing meanwhile
+               - inserts whose foreign key takes a key-share lock on this row -
+               is not made to wait for it. */
+            var lockIds = mine is null ? new[] { partyId } : new[] { partyId, mine.Id };
+            await db.Database.ExecuteSqlAsync($"""
+                SELECT 1 FROM "Parties" WHERE "Id" = ANY({lockIds}) ORDER BY "Id" FOR NO KEY UPDATE
+                """, ct);
+
+            /* Read again under the lock: a join that waited on it may find the
+               player already moved by the one ahead of it. */
+            mine = await OfAsync(playerId, ct);
+            if (mine is not null && mine.Id == partyId) return Problem.OwnParty;
+
+            var size = await db.PartyMembers.CountAsync(m => m.PartyId == partyId, ct);
+            if (size >= MaxMembers) return Problem.PartyFull;
+
+            if (mine is not null) await LeaveAsync(mine, playerId, ct);
+
+            /* The party they are joining changes size and rating, so it stops
+               waiting: a queue entry that no longer describes its party is a
+               match formed on stale information. */
+            await DequeueAsync(partyId, ct);
+
+            // an invite to the party they are now in is answered, however they came
+            await db.PartyInvites.Where(i => i.PartyId == partyId && i.ToPlayerId == playerId).ExecuteDeleteAsync(ct);
+
+            db.PartyMembers.Add(new PartyMember { PartyId = partyId, PlayerId = playerId, JoinedAt = DateTimeOffset.UtcNow });
+
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Problem.None;
+        }
+        catch (DbUpdateException)
+        {
+            /* Two joins by the same player in the same instant. The unique index
+               on PartyMember.PlayerId refused the second insert and the whole
+               transaction goes with it, so they are still in the party they were
+               in a moment ago rather than in two at once. */
+            await transaction.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+            return Problem.AlreadyIn;
+        }
+    }
 
     /* Taking somebody out of a party and tidying up after them.
 

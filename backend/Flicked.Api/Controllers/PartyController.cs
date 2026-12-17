@@ -12,6 +12,9 @@ namespace Flicked.Api.Controllers;
      DELETE /api/party/invites/{partyId}        decline one sent to you, or, with
                                                 ?playerId=, cancel one you sent
      DELETE /api/party/members/{playerId}       leave, or kick if you lead
+     POST   /api/party/code                     leader only: the party code, made if needed
+     POST   /api/party/code/regenerate          leader only: a new code; the old one dies
+     POST   /api/party/join/{code}              join whoever's party has that code
 
    The rules are in Services/Parties.cs; this turns them into status codes. Every
    one of them is checked here rather than trusted to the launcher: hiding a
@@ -88,6 +91,35 @@ public class PartyController(CurrentPlayer current, Parties parties, Social soci
         return Answer(await parties.RemoveMemberAsync(me.Id, playerId, ct));
     }
 
+    /* POST rather than GET, though it usually only reads: the first call makes
+       the code, and a solo player's first call makes the party it belongs to. */
+    [HttpPost("code")]
+    public Task<IActionResult> Code(CancellationToken ct) => CodeAnswer(fresh: false, ct);
+
+    [HttpPost("code/regenerate")]
+    public Task<IActionResult> RegenerateCode(CancellationToken ct) => CodeAnswer(fresh: true, ct);
+
+    [HttpPost("join/{code}")]
+    public async Task<IActionResult> JoinByCode(string code, CancellationToken ct)
+    {
+        var me = await current.GetAsync(ct);
+        if (me is null) return Unauthorized();
+
+        var problem = await parties.JoinByCodeAsync(me.Id, code, ct);
+        return problem == Parties.Problem.None
+            ? Ok(await social.PartyAsync(me.Id, ct))
+            : Answer(problem);
+    }
+
+    private async Task<IActionResult> CodeAnswer(bool fresh, CancellationToken ct)
+    {
+        var me = await current.GetAsync(ct);
+        if (me is null) return Unauthorized();
+
+        var (problem, code) = await parties.CodeAsync(me.Id, fresh, ct);
+        return problem == Parties.Problem.None ? Ok(new { code }) : Answer(problem);
+    }
+
     /* The refusals, in the words the launcher shows. StatusCode(403) rather than
        Forbid(): this app registers no authentication scheme, and Forbid() asks
        for a challenge it cannot produce. */
@@ -103,6 +135,8 @@ public class PartyController(CurrentPlayer current, Parties parties, Social soci
         Parties.Problem.TooManyInvites => Conflict($"Only {Parties.MaxInvites} invites can be out at once."),
         Parties.Problem.NoInvite => NotFound("That invite is gone."),
         Parties.Problem.NotInParty => NotFound("They are not in your party."),
+        Parties.Problem.NoSuchCode => NotFound("No party has that code."),
+        Parties.Problem.OwnParty => Conflict("You are already in that party."),
         _ => StatusCode(StatusCodes.Status500InternalServerError),
     };
 }

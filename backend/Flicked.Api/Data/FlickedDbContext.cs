@@ -141,6 +141,10 @@ public class FlickedDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(p => p.LeaderId)
                 .OnDelete(DeleteBehavior.Cascade);
+
+            // joining by code looks it up, and two parties must never share one
+            party.Property(p => p.Code).HasMaxLength(Services.Parties.CodeLength);
+            party.HasIndex(p => p.Code).IsUnique().HasFilter("\"Code\" IS NOT NULL");
         });
 
         modelBuilder.Entity<PartyMember>(member =>
