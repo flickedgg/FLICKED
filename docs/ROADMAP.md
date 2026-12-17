@@ -50,7 +50,8 @@ Shipped and used:
   Ratings, records and per-match figures update once per match — see
   [RATING.md](./RATING.md).
 - **Parties.** Queueing with friends, drafted onto the same team — see
-  [PARTY.md](./PARTY.md).
+  [PARTY.md](./PARTY.md). The leader can also share a six-character **party code**
+  that anyone signed in can join with, friend or not.
 - **Short-handed matches.** An instance that cannot reliably find ten people can
   set `Matchmaking:MinCompetitivePlayers` and get a 4v4 or 3v3 after twenty
   seconds of waiting, rather than a queue that never resolves. Off by default,
@@ -135,13 +136,6 @@ means the launcher collecting identifiers from the player's machine, which is
 something players deserve to be told about plainly rather than discover, and which
 a determined person can change. It raises the cost of coming back; it does not
 prevent it.
-
-**Party codes.** A short code the leader can copy, share and let someone join
-with, for the times an invite is the wrong shape — a Discord call, a friend not on
-your friends list yet. The groundwork is done: parties, invites and membership are
-real, and a code is one column and one endpoint on top of them. The placeholder
-button that used to hint at this was removed when parties became real, because a
-button that does nothing is worse than no button.
 
 ## Not planned
 

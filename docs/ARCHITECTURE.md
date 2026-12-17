@@ -56,7 +56,7 @@ graph TB
         auth["AuthController<br/>sign-in, sessions, /me"]
         queue["QueueController<br/>join, accept, vote, leave"]
         friends["FriendsController"]
-        party["PartyController<br/>invite, accept, kick"]
+        party["PartyController<br/>invite, accept, kick, code"]
         social["SocialController<br/>/api/social/state, polled"]
         matches["MatchesController<br/>your history"]
         news["NewsController<br/>LeaderboardController"]
@@ -337,6 +337,7 @@ erDiagram
     Parties {
         int Id PK
         int LeaderId FK "only the leader queues and invites"
+        string Code UK "nullable; the leader's party code"
         datetime CreatedAt
     }
     PartyMembers {
